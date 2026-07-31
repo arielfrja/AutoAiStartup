@@ -1,0 +1,71 @@
+{
+  "cadence": {
+    "micro_sync": {
+      "every_hours": 1,
+      "agents": [
+        "dev-agent",
+        "qa-agent",
+        "tech-lead-agent",
+        "devops-agent",
+        "sm-agent"
+      ],
+      "output": ".agile_system/board.json"
+    },
+    "sprint_cycle": {
+      "every_hours_min": 6,
+      "every_hours_max": 12,
+      "agents": [
+        "po-agent",
+        "ux-agent",
+        "tech-lead-agent",
+        "dev-agent",
+        "qa-agent",
+        "sm-agent"
+      ],
+      "output": [
+        "docs/product/specs/",
+        "tests/"
+      ]
+    },
+    "executive_board_review": {
+      "every_hours": 24,
+      "agents": [
+        "ceo-agent",
+        "cpo-agent",
+        "cmo-agent",
+        "cso-agent",
+        "cs-agent"
+      ],
+      "output": [
+        "docs/strategy/okrs.md",
+        "docs/product/roadmap.md"
+      ]
+    },
+    "research_spike_review": {
+      "every_hours": 24,
+      "agents": [
+        "chief-scientist-agent",
+        "research-scientist-agent",
+        "ml-engineer-agent"
+      ],
+      "description": "Optional cadence: VP R&D reviews active spikes, ML Engineer presents benchmarks, Research Scientist updates feasibility report drafts.",
+      "output": [
+        "docs/research/"
+      ]
+    }
+  },
+  "quota": {
+    "warning_threshold": 0.8,
+    "safe_pause_threshold": 0.95,
+    "monitor": "devops-agent",
+    "trigger": "sm-agent",
+    "snapshot_file": ".agile_system/system_snapshot.json",
+    "pause_report": ".agile_system/quota_pause_report.md"
+  },
+  "human_gates": [
+    "INITIAL_SEED_VISION",
+    "EXTERNAL_FINANCIAL_LEGAL",
+    "FUNDAMENTAL_STRATEGIC_PIVOT",
+    "EMERGENCY_DEADLOCK_5_LOOPS"
+  ]
+}

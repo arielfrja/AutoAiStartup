@@ -1,0 +1,11 @@
+node_modules/
+.opencode/
+*.log
+.env
+.DS_Store
+*.swp
+__pycache__/
+*.pyc
+.venv/
+.opencode/plugins/
+.opencode/archive/

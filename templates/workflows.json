@@ -1,0 +1,135 @@
+{
+  "workflow_name": "startup_enterprise_pipeline",
+  "initial_state": "STRATEGY_DEFINITION",
+  "gauntlet": {
+    "enabled": true,
+    "max_loops": 10,
+    "one_gap_per_round": true
+  },
+  "states": {
+    "STRATEGY_DEFINITION": {
+      "on_enter": "ceo-agent",
+      "transitions": [
+        "MARKET_DISCOVERY"
+      ]
+    },
+    "MARKET_DISCOVERY": {
+      "on_enter": "cmo-agent",
+      "transitions": [
+        "RESEARCH_FEASIBILITY_SPIKE",
+        "ROADMAP_BUILDING"
+      ]
+    },
+    "RESEARCH_FEASIBILITY_SPIKE": {
+      "on_enter": "chief-scientist-agent",
+      "description": "R&D Arm: VP R&D commissions Research Scientist + ML Engineer to build PoC in experiments/. Go -> ROADMAP_BUILDING. No-Go -> back to STRATEGY_DEFINITION with findings.",
+      "transitions": [
+        "ROADMAP_BUILDING",
+        "STRATEGY_DEFINITION"
+      ]
+    },
+    "ROADMAP_BUILDING": {
+      "on_enter": "cpo-agent",
+      "transitions": [
+        "SPRINT_BACKLOG_REFINEMENT"
+      ]
+    },
+    "SPRINT_BACKLOG_REFINEMENT": {
+      "on_enter": "po-agent",
+      "transitions": [
+        "ARCHITECTURE_DESIGN"
+      ]
+    },
+    "ARCHITECTURE_DESIGN": {
+      "on_enter": "tech-lead-agent",
+      "transitions": [
+        "DEV_EXECUTION"
+      ]
+    },
+    "DEV_EXECUTION": {
+      "on_enter": "dev-agent",
+      "transitions": [
+        "DEV_CRITIC_LOOP",
+        "BLOCKED"
+      ],
+      "quality_bar": "passing unit tests"
+    },
+    "DEV_CRITIC_LOOP": {
+      "on_enter": "critic-agent",
+      "description": "Gauntlet: read-only critic evaluates code vs quality bar. PASS -> CODE_REVIEW. GAP -> back to DEV_EXECUTION.",
+      "transitions": [
+        "CODE_REVIEW",
+        "DEV_EXECUTION"
+      ]
+    },
+    "BLOCKED": {
+      "on_enter": "sm-agent",
+      "transitions": [
+        "DEV_EXECUTION"
+      ]
+    },
+    "CODE_REVIEW": {
+      "on_enter": "tech-lead-agent",
+      "transitions": [
+        "STAGING_DEPLOYMENT",
+        "DEV_EXECUTION"
+      ]
+    },
+    "STAGING_DEPLOYMENT": {
+      "on_enter": "devops-agent",
+      "transitions": [
+        "QA_AUTOMATION"
+      ]
+    },
+    "QA_AUTOMATION": {
+      "on_enter": "qa-agent",
+      "transitions": [
+        "QA_CRITIC_LOOP",
+        "DEV_EXECUTION"
+      ],
+      "quality_bar": "all E2E pass, acceptance criteria met"
+    },
+    "QA_CRITIC_LOOP": {
+      "on_enter": "critic-agent",
+      "description": "Gauntlet: critic validates E2E results vs acceptance criteria. PASS -> PRODUCT_ACCEPTANCE. GAP -> back to QA_AUTOMATION.",
+      "transitions": [
+        "PRODUCT_ACCEPTANCE",
+        "QA_AUTOMATION"
+      ]
+    },
+    "PRODUCT_ACCEPTANCE": {
+      "on_enter": "po-agent",
+      "transitions": [
+        "PRODUCTION_RELEASE"
+      ]
+    },
+    "PRODUCTION_RELEASE": {
+      "on_enter": "devops-agent",
+      "transitions": [
+        "GTM_LAUNCH"
+      ]
+    },
+    "GTM_LAUNCH": {
+      "on_enter": "cmo-agent",
+      "transitions": [
+        "CUSTOMER_FEEDBACK_COLLECTION"
+      ]
+    },
+    "CUSTOMER_FEEDBACK_COLLECTION": {
+      "on_enter": "cs-agent",
+      "transitions": [
+        "RETROSPECTIVE_AND_OKR_REVIEW"
+      ]
+    },
+    "RETROSPECTIVE_AND_OKR_REVIEW": {
+      "on_enter": "sm-agent",
+      "transitions": [
+        "STRATEGY_DEFINITION"
+      ]
+    },
+    "CLOSED": {
+      "on_enter": "sm-agent",
+      "transitions": []
+    }
+  }
+}

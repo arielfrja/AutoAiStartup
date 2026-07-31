@@ -1,0 +1,16 @@
+{
+  "name": "auto-ai-startup",
+  "version": "0.1.0",
+  "description": "Autonomous AI startup company plugin: 15 corporate subagents + Gauntlet critic, 24/7 operation, zero-loss memory, R&D spike sandbox.",
+  "license": "MIT",
+  "author": "arielfrja <arielfrja@gmail.com>",
+  "repository": { "type": "git", "url": "https://github.com/arielfrja/AutoAiStartup.git" },
+  "keywords": ["ai", "agents", "multi-agent", "startup", "autonomous", "opencode", "claude-code", "codex", "aider", "copilot", "antigravity", "agile", "gauntlet", "llm"],
+  "bin": { "auto-ai-startup": "./install.sh" },
+  "scripts": {
+    "install:opencode": "./install.sh --target opencode",
+    "install:claude-code": "./install.sh --target claude-code",
+    "uninstall": "./install.sh --uninstall"
+  },
+  "files": ["agents", "commands", "scripts", "dashboard", "skills", "templates", "specs.md", "AGENTS.md", "README.md", "install.sh"]
+}

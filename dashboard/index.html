@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en" class="dark h-full bg-slate-950">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Autonomous AI Startup | Control Tower</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        slate: { 950: '#070a11', 900: '#0f172a', 800: '#1e293b' },
+                        brand: { cyan: '#06b6d4', violet: '#8b5cf6', emerald: '#10b981', amber: '#f59e0b', rose: '#f43f5e' }
+                    },
+                    fontFamily: { mono: ['Fira Code', 'monospace'], sans: ['Inter', 'sans-serif'] }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <style>
+        .glass-panel { background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(51, 65, 85, 0.8); border-radius: 3px; }
+        [v-cloak] { display: none; }
+        .step-done { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.5); color: #10b981; }
+        .step-active { background: rgba(6, 182, 212, 0.15); border-color: #06b6d4; color: #06b6d4; box-shadow: 0 0 12px rgba(6, 182, 212, 0.35); }
+        .step-pending { background: rgba(30, 41, 59, 0.5); border-color: rgba(51, 65, 85, 0.5); color: #64748b; }
+    </style>
+</head>
+<body class="h-full text-slate-200 font-sans antialiased selection:bg-cyan-500 selection:text-slate-950">
+    <div id="app" v-cloak class="min-h-screen flex flex-col bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+
+        <!-- HEADER BAR -->
+        <header class="h-16 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md flex items-center justify-between px-6 sticky top-0 z-40">
+            <div class="flex items-center space-x-4">
+                <div class="h-10 w-10 rounded-lg bg-gradient-to-tr from-cyan-500 to-violet-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
+                    <i class="fa-solid fa-brain text-white text-xl"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-lg text-white flex items-center gap-2">
+                        AUTONOMOUS AI STARTUP <span class="text-xs px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/50">Zero-Backend Core</span>
+                    </h1>
+                    <p class="text-xs text-slate-400 font-mono">File System Direct Workspace Adapter</p>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-6">
+                <div class="flex items-center space-x-2">
+                    <span class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold border"
+                          :class="systemStateClass">
+                        <i :class="systemStateIcon" class="mr-1"></i>{{ systemState }}
+                    </span>
+                    <span v-if="pendingGateCount > 0"
+                          class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold border bg-amber-950/60 border-amber-700/60 text-amber-400 animate-pulse cursor-pointer"
+                          @click="activeTab = 'gates'">
+                        <i class="fa-solid fa-person-circle-exclamation mr-1"></i>{{ pendingGateCount }} Human Gate{{ pendingGateCount > 1 ? 's' : '' }}
+                    </span>
+                </div>
+
+                <button @click="connectWorkspace"
+                        class="px-4 py-2 rounded-lg font-mono text-xs font-bold transition-all flex items-center gap-2 border"
+                        :class="isWorkspaceConnected ? 'bg-emerald-950 border-emerald-800 text-emerald-400' : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 border-cyan-400 animate-pulse'">
+                    <i class="fa-solid" :class="isWorkspaceConnected ? 'fa-folder-check' : 'fa-folder-open'"></i>
+                    {{ isWorkspaceConnected ? 'Workspace Connected' : 'Connect Enterprise Folder' }}
+                </button>
+
+                <div class="flex flex-col w-40">
+                    <div class="flex justify-between items-center text-xs font-mono mb-1">
+                        <span class="text-slate-400">API Quota</span>
+                        <span :class="quotaClass">{{ quotaUsage }}%</span>
+                    </div>
+                    <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden p-0.5 border border-slate-700/50">
+                        <div class="h-full rounded-full transition-all duration-500"
+                             :class="quotaBarClass"
+                             :style="{ width: quotaUsage + '%' }"></div>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!-- MAIN LAYOUT -->
+        <div class="flex flex-1 overflow-hidden">
+            <!-- SIDEBAR -->
+            <aside class="w-64 border-r border-slate-800 bg-slate-950/60 flex flex-col justify-between p-4">
+                <nav class="space-y-1">
+                    <button v-for="item in navItems" :key="item.id"
+                            @click="activeTab = item.id"
+                            :class="activeTab === item.id ? 'bg-gradient-to-r from-slate-800 to-slate-800/40 text-cyan-400 border-l-4 border-cyan-400 font-medium' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'"
+                            class="w-full flex items-center space-x-3 px-3 py-2.5 rounded-r-lg text-sm transition-all">
+                        <i :class="item.icon" class="w-5 text-center"></i>
+                        <span>{{ item.label }}</span>
+                    </button>
+                </nav>
+                <div class="glass-panel p-3 rounded-xl text-xs font-mono">
+                    <div class="text-slate-500">Pipeline State:</div>
+                    <div class="text-emerald-400 font-bold truncate">{{ currentStage }}</div>
+                    <div class="text-slate-500 text-[10px] mt-1">Active: <span class="text-slate-300">{{ activeAgentId }}</span></div>
+                    <div v-if="ceremonyState && ceremonyState.status === 'IN_SESSION'" class="text-amber-400 text-[10px] mt-1">
+                        <i class="fa-solid fa-tower-broadcast mr-1"></i>{{ ceremonyState.name }} IN SESSION
+                    </div>
+                </div>
+            </aside>
+
+            <!-- CONTENT BODY -->
+            <main class="flex-1 overflow-y-auto custom-scrollbar p-6">
+
+                <!-- MOUNT PROMPT BANNER -->
+                <div v-if="!isWorkspaceConnected" class="glass-panel border-l-4 border-cyan-500 p-8 rounded-r-xl text-center max-w-2xl mx-auto my-12 space-y-4">
+                    <i class="fa-solid fa-folder-tree text-5xl text-cyan-400"></i>
+                    <h2 class="text-xl font-bold text-white">Connect Local Workspace Directory</h2>
+                    <p class="text-xs text-slate-400">
+                        This Control Tower connects directly to your local project repository via the Browser File System Access API. No backend or database server is required.
+                    </p>
+                    <button @click="connectWorkspace" class="px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm rounded-lg transition-colors">
+                        Select Framework Root Folder
+                    </button>
+                </div>
+
+                <!-- MODULE 1: COMMAND CENTER / OVERVIEW -->
+                <div v-if="isWorkspaceConnected && activeTab === 'overview'" class="space-y-6">
+                    <div>
+                        <h2 class="text-lg font-bold text-white"><i class="fa-solid fa-tower-cell text-cyan-400 mr-2"></i>Command Center</h2>
+                        <p class="text-xs text-slate-400 font-mono">18-Stage Enterprise Pipeline State Machine (R&D Arm + Gauntlet)</p>
+                    </div>
+
+                    <div class="glass-panel p-5 rounded-xl">
+                        <div class="flex items-center justify-between mb-4">
+                            <h3 class="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider">Pipeline Execution</h3>
+                            <span class="text-[10px] font-mono text-slate-500">Source: .agile_system/workflows.json</span>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <div v-for="(stage, idx) in pipelineStages" :key="stage.state"
+                                 class="px-3 py-2 rounded-lg border text-[10px] font-mono flex items-center gap-2 transition-all"
+                                 :class="stageClass(stage.state)">
+                                <span class="w-5 h-5 rounded-full flex items-center justify-center bg-slate-900/60 border border-slate-700 text-slate-400">{{ idx + 1 }}</span>
+                                <div>
+                                    <div class="font-bold">{{ stage.state }}</div>
+                                    <div class="text-[9px] text-slate-500">{{ stage.agent }}</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div class="glass-panel rounded-xl p-4 flex flex-col h-[420px]">
+                            <h3 class="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider mb-3">
+                                <i class="fa-solid fa-people-arrows text-amber-400 mr-1"></i>Async Syncs / Meeting Stream
+                            </h3>
+                            <div class="flex-1 overflow-y-auto custom-scrollbar space-y-2">
+                                <div v-if="meetings.length === 0" class="text-xs text-slate-500 font-mono">No meeting logs found in docs/meetings/.</div>
+                                <div v-for="m in meetings.slice(0, 12)" :key="m.name"
+                                     @click="viewMeeting(m)"
+                                     class="p-2.5 bg-slate-900 rounded-lg border border-slate-800 hover:border-amber-700 cursor-pointer">
+                                    <div class="text-[11px] font-mono text-amber-400 truncate">{{ m.name }}</div>
+                                    <div class="text-[10px] text-slate-500 font-mono">{{ formatTime(m.lastModified) }}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="glass-panel rounded-xl p-4 flex flex-col h-[420px]">
+                            <h3 class="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider mb-3">
+                                <i class="fa-solid fa-microchip text-violet-400 mr-1"></i>Active Agent Scratchpad RAM
+                                <span class="ml-1 text-violet-500">({{ activeAgentId }})</span>
+                            </h3>
+                            <pre class="flex-1 overflow-y-auto custom-scrollbar bg-slate-950 border border-slate-800 rounded-lg p-3 text-[11px] text-emerald-400 font-mono leading-relaxed whitespace-pre-wrap">{{ activeAgentRAM || '// No context.md content for ' + activeAgentId }}</pre>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 2: KANBAN BOARD -->
+                <div v-if="isWorkspaceConnected && activeTab === 'kanban'" class="space-y-4">
+                    <div class="flex justify-between items-center">
+                        <div>
+                            <h2 class="text-lg font-bold text-white"><i class="fa-solid fa-kanban text-cyan-400 mr-2"></i>Agile Task Board</h2>
+                            <p class="text-xs text-slate-400 font-mono">Path: .agile_system/board.json &nbsp;|&nbsp; Sprint: {{ boardMeta.current_sprint || '—' }}</p>
+                        </div>
+                        <button @click="openTaskModal(null)" class="px-3 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs rounded-lg">
+                            + Inject User Story
+                        </button>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+                        <div v-for="col in kanbanColumns" :key="col.id" class="glass-panel p-3 rounded-xl flex flex-col h-[calc(100vh-220px)]">
+                            <div class="flex justify-between items-center mb-3 px-1 font-mono text-xs font-bold text-slate-300">
+                                <span>{{ col.title }}</span>
+                                <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400">{{ getTasksByColumn(col.id).length }}</span>
+                            </div>
+                            <div class="flex-1 overflow-y-auto custom-scrollbar space-y-3 pr-1">
+                                <div v-for="task in getTasksByColumn(col.id)" :key="task.id"
+                                     @click="openTaskModal(task)"
+                                     class="p-3 bg-slate-900 rounded-lg border border-slate-800 hover:border-cyan-700 cursor-pointer space-y-2">
+                                    <div class="flex justify-between text-[10px] font-mono">
+                                        <span class="text-cyan-400 font-bold">{{ task.id }}</span>
+                                        <span class="text-slate-400">{{ task.assigned_agent }}</span>
+                                    </div>
+                                    <h4 class="text-xs font-semibold text-slate-200">{{ task.title }}</h4>
+                                    <div class="flex items-center gap-2">
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-violet-950 text-violet-400 border border-violet-900 font-mono">{{ task.points || '?' }} pts</span>
+                                    </div>
+                                    <p class="text-[11px] text-slate-400 line-clamp-2">{{ task.acceptance_criteria }}</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 3: 12 SUBAGENT MATRIX & RAM -->
+                <div v-if="isWorkspaceConnected && activeTab === 'agents'" class="space-y-6">
+                    <div>
+                        <h2 class="text-lg font-bold text-white"><i class="fa-solid fa-users-gear text-violet-400 mr-2"></i>12 Subagent Working RAM</h2>
+                        <p class="text-xs text-slate-400 font-mono">Path: .agile_system/agent_workspaces/&lt;agent_id&gt;/context.md</p>
+                    </div>
+
+                    <div v-for="tier in agentTiers" :key="tier.name" class="space-y-3">
+                        <h3 class="text-xs font-mono font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800 pb-1">{{ tier.name }}</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                            <div v-for="agent in tier.agents" :key="agent.id"
+                                 class="glass-panel p-4 rounded-xl flex flex-col justify-between border-slate-800 hover:border-violet-700 transition-all">
+                                <div>
+                                    <div class="flex items-center justify-between">
+                                        <h4 class="font-bold text-sm text-white">{{ agent.name }}</h4>
+                                        <span class="text-[9px] px-1.5 py-0.5 rounded font-mono border"
+                                              :class="agentStatusClass(agent.status)">{{ agent.status }}</span>
+                                    </div>
+                                    <div class="text-xs text-cyan-400 font-mono mb-2">{{ agent.role }}</div>
+                                    <p class="text-xs text-slate-400 mb-4">{{ agent.desc }}</p>
+                                </div>
+                                <button @click="inspectAgentRAM(agent.id)" class="w-full py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-xs rounded">
+                                    Inspect/Edit RAM (context.md)
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 4: LIVE ASYNC MEETING STREAM -->
+                <div v-if="isWorkspaceConnected && activeTab === 'meetings'" class="space-y-4">
+                    <div>
+                        <h2 class="text-lg font-bold text-white"><i class="fa-solid fa-people-arrows text-amber-400 mr-2"></i>Live Async Meeting Stream</h2>
+                        <p class="text-xs text-slate-400 font-mono">Path: docs/meetings/*.md (append-only decision records)</p>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        <div class="glass-panel rounded-xl p-3 lg:col-span-1 h-[calc(100vh-240px)]">
+                            <div class="text-[10px] font-mono text-slate-500 mb-2">{{ meetings.length }} logs</div>
+                            <div class="space-y-2 overflow-y-auto custom-scrollbar h-[calc(100%-28px)]">
+                                <div v-for="m in meetings" :key="m.name"
+                                     @click="viewMeeting(m)"
+                                     class="p-2.5 bg-slate-900 rounded-lg border cursor-pointer"
+                                     :class="selectedMeeting && selectedMeeting.name === m.name ? 'border-amber-500 bg-amber-950/20' : 'border-slate-800 hover:border-amber-700'">
+                                    <div class="text-[11px] font-mono text-amber-400 truncate">{{ m.name }}</div>
+                                    <div class="text-[10px] text-slate-500 font-mono">{{ formatTime(m.lastModified) }}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="glass-panel rounded-xl p-4 lg:col-span-2 h-[calc(100vh-240px)] flex flex-col">
+                            <h3 class="text-xs font-mono font-bold text-slate-300 mb-2">{{ selectedMeeting ? selectedMeeting.name : 'Select a session log' }}</h3>
+                            <pre class="flex-1 overflow-y-auto custom-scrollbar bg-slate-950 border border-slate-800 rounded-lg p-4 text-[11px] text-slate-300 font-mono leading-relaxed whitespace-pre-wrap">{{ selectedMeetingContent || '// No content' }}</pre>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 5: HUMAN DECISION GATES -->
+                <div v-if="isWorkspaceConnected && activeTab === 'gates'" class="space-y-4">
+                    <div>
+                        <h2 class="text-lg font-bold text-white"><i class="fa-solid fa-person-circle-exclamation text-amber-400 mr-2"></i>Human Decision Gates</h2>
+                        <p class="text-xs text-slate-400 font-mono">Path: .agile_system/gates.json (founder override authority)</p>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div v-for="gate in gates" :key="gate.id"
+                             class="glass-panel p-4 rounded-xl flex flex-col space-y-3"
+                             :class="gateClass(gate)">
+                            <div class="flex items-center justify-between">
+                                <h3 class="font-bold text-sm text-white font-mono">{{ gate.name }}</h3>
+                                <span class="text-[9px] px-2 py-0.5 rounded font-mono border"
+                                      :class="gateStatusClass(gate)">{{ gate.status }}</span>
+                            </div>
+                            <p class="text-xs text-slate-400">{{ gate.desc }}</p>
+                            <div v-if="gate.reference" class="text-[10px] font-mono text-slate-500">
+                                Reference: <span class="text-cyan-400">{{ gate.reference }}</span>
+                            </div>
+                            <div v-if="gate.status === 'PENDING'">
+                                <textarea v-model="gate.founderInstruction" rows="2"
+                                          placeholder="Founder instructions / override directives..."
+                                          class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-amber-600"></textarea>
+                                <div class="flex space-x-2 mt-2">
+                                    <button @click="resolveGate(gate, 'APPROVED')"
+                                            class="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-mono font-bold rounded">
+                                        <i class="fa-solid fa-play mr-1"></i>Approve &amp; Resume
+                                    </button>
+                                    <button @click="resolveGate(gate, 'HALTED')"
+                                            class="flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold rounded">
+                                        <i class="fa-solid fa-hand mr-1"></i>Halt &amp; Redirect
+                                    </button>
+                                </div>
+                            </div>
+                            <div v-else class="text-[11px] font-mono" :class="gate.status === 'APPROVED' ? 'text-emerald-400' : 'text-rose-400'">
+                                <i :class="gate.status === 'APPROVED' ? 'fa-solid fa-check-circle' : 'fa-solid fa-stop-circle'" class="mr-1"></i>
+                                {{ gate.decision || gate.status }}
+                                <span v-if="gate.resolved_at" class="text-slate-500"> · {{ formatTime(gate.resolved_at) }}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 6: 5-FILE CONTEXT DELTA ENGINE -->
+                <div v-if="isWorkspaceConnected && activeTab === 'delta'" class="space-y-4">
+                    <div>
+                        <h2 class="text-lg font-bold text-white"><i class="fa-solid fa-code-branch text-emerald-400 mr-2"></i>5-File Context Delta Engine</h2>
+                        <p class="text-xs text-slate-400 font-mono">Exact prompt payload injected into the selected subagent each tick</p>
+                    </div>
+
+                    <div class="flex flex-wrap gap-2">
+                        <button v-for="agent in allAgents" :key="agent.id"
+                                @click="selectDeltaAgent(agent.id)"
+                                class="px-3 py-1.5 rounded-lg text-[10px] font-mono border transition-all"
+                                :class="deltaAgent === agent.id ? 'bg-emerald-950 border-emerald-600 text-emerald-300' : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-emerald-700'">
+                            {{ agent.id }}
+                        </button>
+                    </div>
+
+                    <div v-if="deltaAgent" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div v-for="(file, i) in deltaFiles" :key="file.path"
+                             class="glass-panel rounded-xl p-4 flex flex-col h-72">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[10px] font-mono font-bold"
+                                      :class="file.color">{{ i + 1 }}. {{ file.label }}</span>
+                                <span class="text-[9px] font-mono text-slate-500 truncate ml-2">{{ file.path }}</span>
+                            </div>
+                            <pre class="flex-1 overflow-y-auto custom-scrollbar bg-slate-950 border border-slate-800 rounded-lg p-3 text-[10px] font-mono leading-relaxed whitespace-pre-wrap"
+                                 :class="file.textClass">{{ file.content }}</pre>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        </div>
+
+        <!-- RAM INSPECTOR MODAL -->
+        <div v-if="ramModal.open" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div class="glass-panel w-full max-w-3xl rounded-2xl border border-slate-700 overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+                <div class="px-6 py-4 border-b border-slate-800 flex justify-between items-center bg-slate-900">
+                    <h3 class="font-bold text-sm text-white font-mono">Editing RAM: .agile_system/agent_workspaces/{{ ramModal.agentId }}/context.md</h3>
+                    <button @click="ramModal.open = false" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="p-6 flex-1 overflow-y-auto">
+                    <textarea v-model="ramModal.content" class="w-full h-80 bg-slate-950 border border-slate-800 rounded-lg p-4 font-mono text-xs text-emerald-400 focus:outline-none leading-relaxed custom-scrollbar"></textarea>
+                </div>
+                <div class="px-6 py-4 border-t border-slate-800 bg-slate-900 flex justify-end space-x-3">
+                    <button @click="ramModal.open = false" class="px-4 py-2 bg-slate-800 text-slate-300 text-xs font-mono rounded">Cancel</button>
+                    <button @click="saveAgentRAM" class="px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white text-xs font-mono font-bold rounded">Save RAM to Disk</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- TASK EDITOR MODAL -->
+        <div v-if="taskModal.open" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div class="glass-panel w-full max-w-xl rounded-2xl border border-slate-700 overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+                <div class="px-6 py-4 border-b border-slate-800 flex justify-between items-center bg-slate-900">
+                    <h3 class="font-bold text-sm text-white font-mono">{{ taskModal.isNew ? 'Inject New User Story' : 'Edit Task ' + taskModal.form.id }}</h3>
+                    <button @click="taskModal.open = false" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="p-6 space-y-3 overflow-y-auto">
+                    <div>
+                        <label class="text-[10px] font-mono text-slate-500 uppercase">Title</label>
+                        <input v-model="taskModal.form.title" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-lg p-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-600">
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="text-[10px] font-mono text-slate-500 uppercase">Assigned Agent</label>
+                            <select v-model="taskModal.form.assigned_agent" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-lg p-2 text-xs font-mono text-slate-200 focus:outline-none">
+                                <option v-for="a in allAgents" :key="a.id" :value="a.id">{{ a.id }}</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-[10px] font-mono text-slate-500 uppercase">Status</label>
+                            <select v-model="taskModal.form.status" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-lg p-2 text-xs font-mono text-slate-200 focus:outline-none">
+                                <option v-for="c in kanbanColumns" :key="c.id" :value="c.id">{{ c.title }}</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-mono text-slate-500 uppercase">Story Points</label>
+                        <input type="number" v-model.number="taskModal.form.points" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-lg p-2 text-xs font-mono text-slate-200 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-mono text-slate-500 uppercase">Acceptance Criteria (Given-When-Then)</label>
+                        <textarea v-model="taskModal.form.acceptance_criteria" rows="3" class="w-full mt-1 bg-slate-950 border border-slate-800 rounded-lg p-2 text-xs font-mono text-slate-200 focus:outline-none"></textarea>
+                    </div>
+                </div>
+                <div class="px-6 py-4 border-t border-slate-800 bg-slate-900 flex justify-between">
+                    <button v-if="!taskModal.isNew" @click="deleteTask" class="px-4 py-2 bg-rose-950 hover:bg-rose-900 text-rose-400 text-xs font-mono rounded border border-rose-900">
+                        <i class="fa-solid fa-trash mr-1"></i>Delete
+                    </button>
+                    <div v-else></div>
+                    <div class="flex space-x-3">
+                        <button @click="taskModal.open = false" class="px-4 py-2 bg-slate-800 text-slate-300 text-xs font-mono rounded">Cancel</button>
+                        <button @click="saveTask" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-mono font-bold rounded">Save to board.json</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp, ref, computed, watch } = Vue;
+
+        createApp({
+            setup() {
+                const isWorkspaceConnected = ref(false);
+                const dirHandle = ref(null);
+                const activeTab = ref('overview');
+                const HASH_TABS = ['overview', 'kanban', 'agents', 'meetings', 'gates', 'delta'];
+                const tabFromHash = () => {
+                    const h = (location.hash || '').replace(/^#\/?/, '');
+                    return HASH_TABS.includes(h) ? h : 'overview';
+                };
+                activeTab.value = tabFromHash();
+                window.addEventListener('hashchange', () => { activeTab.value = tabFromHash(); });
+                watch(activeTab, (v) => { if (tabFromHash() !== v) location.hash = '#/' + v; });
+                const currentStage = ref('STRATEGY_DEFINITION');
+                const activeAgentId = ref('ceo_agent');
+                const quotaUsage = ref(45);
+                const systemState = ref('RUNNING');
+                const ceremonyState = ref(null);
+                const tasks = ref([]);
+                const boardMeta = ref({});
+                const meetings = ref([]);
+                const selectedMeeting = ref(null);
+                const selectedMeetingContent = ref('');
+                const activeAgentRAM = ref('');
+                const gates = ref([]);
+                const deltaAgent = ref('dev_agent');
+                const deltaFiles = ref([]);
+                let boardVersion = 0;
+
+                const navItems = [
+                    { id: 'overview', label: 'Command Center', icon: 'fa-solid fa-tower-cell' },
+                    { id: 'kanban', label: 'Agile Kanban Board', icon: 'fa-solid fa-kanban' },
+                    { id: 'agents', label: '12 Agent Workspaces', icon: 'fa-solid fa-users-gear' },
+                    { id: 'meetings', label: 'Async Sync Stream', icon: 'fa-solid fa-people-arrows' },
+                    { id: 'gates', label: 'Human Decision Gates', icon: 'fa-solid fa-person-circle-exclamation' },
+                    { id: 'delta', label: '5-File Delta Engine', icon: 'fa-solid fa-code-branch' }
+                ];
+
+                const pipelineStages = [
+                    { state: 'STRATEGY_DEFINITION', agent: 'ceo_agent' },
+                    { state: 'MARKET_DISCOVERY', agent: 'cmo_agent' },
+                    { state: 'RESEARCH_FEASIBILITY_SPIKE', agent: 'chief_scientist_agent' },
+                    { state: 'ROADMAP_BUILDING', agent: 'cpo_agent' },
+                    { state: 'SPRINT_BACKLOG_REFINEMENT', agent: 'po_agent' },
+                    { state: 'ARCHITECTURE_DESIGN', agent: 'tech_lead_agent' },
+                    { state: 'DEV_EXECUTION', agent: 'dev_agent' },
+                    { state: 'BLOCKED', agent: 'sm_agent' },
+                    { state: 'CODE_REVIEW', agent: 'tech_lead_agent' },
+                    { state: 'STAGING_DEPLOYMENT', agent: 'devops_agent' },
+                    { state: 'QA_AUTOMATION', agent: 'qa_agent' },
+                    { state: 'PRODUCT_ACCEPTANCE', agent: 'po_agent' },
+                    { state: 'PRODUCTION_RELEASE', agent: 'devops_agent' },
+                    { state: 'GTM_LAUNCH', agent: 'cmo_agent' },
+                    { state: 'CUSTOMER_FEEDBACK_COLLECTION', agent: 'cs_agent' },
+                    { state: 'RETROSPECTIVE_AND_OKR_REVIEW', agent: 'sm_agent' }
+                ];
+
+                const kanbanColumns = [
+                    { id: 'TODO', title: 'To Do' },
+                    { id: 'IN_PROGRESS', title: 'In Progress' },
+                    { id: 'CODE_REVIEW', title: 'Code Review' },
+                    { id: 'QA_TESTING', title: 'QA / Staging' },
+                    { id: 'DONE', title: 'Done / Released' }
+                ];
+
+                const agentTiers = [
+                    {
+                        name: 'Executive Leadership Layer',
+                        agents: [
+                            { id: 'ceo_agent', name: 'CEO Agent', role: 'Chief Executive', tier: 'exec', desc: 'OKRs, Vision, Strategic Direction.', status: 'IDLE' },
+                            { id: 'cpo_agent', name: 'CPO Agent', role: 'Product Strategy', tier: 'exec', desc: 'Roadmaps, Epics, Product Vision.', status: 'IDLE' },
+                            { id: 'cmo_agent', name: 'CMO Agent', role: 'Marketing & Growth', tier: 'exec', desc: 'GTM, Market Discovery, Positioning.', status: 'IDLE' },
+                            { id: 'cso_agent', name: 'CSO Agent', role: 'Revenue / Business', tier: 'exec', desc: 'Monetization, Unit Economics.', status: 'IDLE' },
+                            { id: 'cs_agent', name: 'CS Agent', role: 'Customer Success', tier: 'exec', desc: 'Feedback, Churn Analysis.', status: 'IDLE' }
+                        ]
+                    },
+                    {
+                        name: 'Research & Development Layer',
+                        agents: [
+                            { id: 'chief_scientist_agent', name: 'VP R&D', role: 'Chief Scientist', tier: 'rd', desc: 'Research Strategy, Go/No-Go Rulings.', status: 'IDLE' },
+                            { id: 'research_scientist_agent', name: 'Research Scientist', role: 'AI Research', tier: 'rd', desc: 'PoC Prototypes in experiments/.', status: 'IDLE' },
+                            { id: 'ml_engineer_agent', name: 'ML Engineer', role: 'Data & Pipelines', tier: 'rd', desc: 'Datasets, Benchmarks, Compute Tracking.', status: 'IDLE' }
+                        ]
+                    },
+                    {
+                        name: 'Product & Architectural Layer',
+                        agents: [
+                            { id: 'po_agent', name: 'PO Agent', role: 'Product Owner', tier: 'product', desc: 'User Stories, Acceptance Criteria.', status: 'IDLE' },
+                            { id: 'ux_agent', name: 'UX/UI Designer', role: 'Design', tier: 'product', desc: 'Design Systems, Wireframes.', status: 'IDLE' },
+                            { id: 'tech_lead_agent', name: 'Tech Lead', role: 'Architect', tier: 'product', desc: 'RFCs, ADRs, OpenAPI Schemas.', status: 'IDLE' }
+                        ]
+                    },
+                    {
+                        name: 'Agile Engineering & Delivery Layer',
+                        agents: [
+                            { id: 'sm_agent', name: 'Scrum Master', role: 'Delivery', tier: 'delivery', desc: 'Kanban State, Sprint Velocity.', status: 'IDLE' },
+                            { id: 'dev_agent', name: 'Software Developer', role: 'Delivery', tier: 'delivery', desc: 'TDD Code Execution.', status: 'IDLE' },
+                            { id: 'qa_agent', name: 'QA Engineer', role: 'Delivery', tier: 'delivery', desc: 'Playwright E2E Automation.', status: 'IDLE' },
+                            { id: 'devops_agent', name: 'DevOps / SRE', role: 'Delivery', tier: 'delivery', desc: 'IaC, CI/CD, Releases.', status: 'IDLE' }
+                        ]
+                    }
+                ];
+
+                const allAgents = computed(() => agentTiers.flatMap(t => t.agents));
+                const pendingGateCount = computed(() => gates.value.filter(g => g.status === 'PENDING').length);
+
+                const DEFAULT_GATES = [
+                    { id: 'GATE-1', name: 'Initial Seed Vision Gate', status: 'PENDING', desc: 'Founder confirms the immutable seed vision in user_intent_raw.md before autonomous execution begins.', reference: 'docs/strategy/user_intent_raw.md', founderInstruction: '', decision: '', resolved_at: null },
+                    { id: 'GATE-2', name: 'External Financial & Legal Gate', status: 'PENDING', desc: 'Approval required for any external payment, billing, or legally-binding action (e.g. Stripe card bindings).', reference: 'docs/strategy/business_model.md', founderInstruction: '', decision: '', resolved_at: null },
+                    { id: 'GATE-3', name: 'Fundamental Strategic Pivot Gate', status: 'PENDING', desc: 'Approval required before pivoting the product beyond committed OKRs and roadmap scope.', reference: 'docs/product/roadmap.md', founderInstruction: '', decision: '', resolved_at: null },
+                    { id: 'GATE-4', name: 'Emergency Deadlock Gate', status: 'PENDING', desc: 'Intervention required when Dev/QA fail 5+ critic loops in a row (system deadlock).', reference: '.agile_system/system_snapshot.json', founderInstruction: '', decision: '', resolved_at: null }
+                ];
+
+                const FILE_ENGINE = {
+                    async getFileHandle(root, relativePath, create = false) {
+                        const parts = relativePath.split('/').filter(Boolean);
+                        let curr = root;
+                        for (let i = 0; i < parts.length - 1; i++) {
+                            curr = await curr.getDirectoryHandle(parts[i], { create });
+                        }
+                        return await curr.getFileHandle(parts[parts.length - 1], { create });
+                    },
+                    async readTextFile(root, path) {
+                        try {
+                            const fh = await FILE_ENGINE.getFileHandle(root, path, false);
+                            const file = await fh.getFile();
+                            return await file.text();
+                        } catch (e) { return null; }
+                    },
+                    async readJsonFile(root, path) {
+                        const content = await FILE_ENGINE.readTextFile(root, path);
+                        if (!content) return null;
+                        try { return JSON.parse(content); } catch (e) { return null; }
+                    },
+                    async writeTextFile(root, path, content) {
+                        try {
+                            const fh = await FILE_ENGINE.getFileHandle(root, path, true);
+                            const writable = await fh.createWritable();
+                            await writable.write(content);
+                            await writable.close();
+                            return true;
+                        } catch (e) { return false; }
+                    },
+                    async writeJsonFile(root, path, data) {
+                        return await FILE_ENGINE.writeTextFile(root, path, JSON.stringify(data, null, 2));
+                    },
+                    async listDirectoryFiles(root, dirPath) {
+                        try {
+                            const parts = dirPath.split('/').filter(Boolean);
+                            let curr = root;
+                            for (const part of parts) curr = await curr.getDirectoryHandle(part);
+                            const files = [];
+                            for await (const entry of curr.values()) {
+                                if (entry.kind === 'file') {
+                                    const file = await entry.getFile();
+                                    files.push({ name: entry.name, path: dirPath + '/' + entry.name, lastModified: file.lastModified });
+                                }
+                            }
+                            return files.sort((a, b) => b.lastModified - a.lastModified);
+                        } catch (e) { return []; }
+                    }
+                };
+
+                const connectWorkspace = async () => {
+                    try {
+                        dirHandle.value = await window.showDirectoryPicker({ mode: 'readwrite' });
+                        isWorkspaceConnected.value = true;
+                        await refreshAll();
+                        startLocalPolling();
+                    } catch (err) {
+                        console.error('Directory access declined:', err);
+                    }
+                };
+
+                const refreshAll = async () => {
+                    await Promise.all([loadBoard(), loadTelemetry(), loadCeremony(), loadMeetings(), loadGates()]);
+                    const s = await FILE_ENGINE.readJsonFile(dirHandle.value, '.agile_system/system_snapshot.json');
+                    if (s && s.next_state) currentStage.value = s.next_state;
+                    const stage = pipelineStages.find(x => x.state === currentStage.value);
+                    if (stage) activeAgentId.value = stage.agent;
+                    await loadActiveAgentRAM();
+                    updateAgentStatuses();
+                };
+
+                const loadBoard = async () => {
+                    const data = await FILE_ENGINE.readJsonFile(dirHandle.value, '.agile_system/board.json');
+                    if (data) {
+                        boardMeta.value = data;
+                        tasks.value = data.tasks || [];
+                        boardVersion++;
+                    }
+                };
+
+                const loadTelemetry = async () => {
+                    const data = await FILE_ENGINE.readJsonFile(dirHandle.value, '.agile_system/telemetry.json');
+                    if (data) {
+                        if (typeof data.quotaUsage === 'number') quotaUsage.value = data.quotaUsage;
+                        else if (typeof data.quota_usage === 'number') quotaUsage.value = data.quota_usage;
+                    }
+                    const snap = await FILE_ENGINE.readJsonFile(dirHandle.value, '.agile_system/system_snapshot.json');
+                    if (snap && snap.quota_utilization) quotaUsage.value = Math.round(snap.quota_utilization * 100);
+                    if (snap && snap.board_locked) systemState.value = 'QUOTA_PAUSED';
+                    else if (snap && snap.next_state === 'HUMAN_GATE_WAITING') systemState.value = 'HUMAN_GATE_WAITING';
+                    else systemState.value = 'RUNNING';
+                };
+
+                const loadCeremony = async () => {
+                    ceremonyState.value = await FILE_ENGINE.readJsonFile(dirHandle.value, '.agile_system/ceremony_state.json');
+                };
+
+                const loadMeetings = async () => {
+                    const files = await FILE_ENGINE.listDirectoryFiles(dirHandle.value, 'docs/meetings');
+                    if (files.length && (!meetings.value.length || files[0].name !== meetings.value[0].name)) {
+                        meetings.value = files;
+                        const latest = files.find(f => f.name === 'latest_session.md') || files[0];
+                        if (latest && (!selectedMeeting.value || selectedMeeting.value.name === files[0].name)) {
+                            selectedMeeting.value = latest;
+                            selectedMeetingContent.value = await FILE_ENGINE.readTextFile(dirHandle.value, latest.path) || '';
+                        }
+                    }
+                };
+
+                const loadActiveAgentRAM = async () => {
+                    const path = '.agile_system/agent_workspaces/' + activeAgentId.value + '/context.md';
+                    const content = await FILE_ENGINE.readTextFile(dirHandle.value, path);
+                    if (content !== null) activeAgentRAM.value = content;
+                };
+
+                const updateAgentStatuses = () => {
+                    agentTiers.forEach(tier => {
+                        tier.agents.forEach(agent => {
+                            if (agent.id === activeAgentId.value) agent.status = 'ACTIVE';
+                            else agent.status = 'IDLE';
+                        });
+                    });
+                };
+
+                const startLocalPolling = () => {
+                    setInterval(async () => {
+                        if (!isWorkspaceConnected.value) return;
+                        await refreshAll();
+                    }, 2000);
+                };
+
+                const getTasksByColumn = (colId) => tasks.value.filter(t => normalizeColumn(t.status) === colId);
+
+                const normalizeColumn = (status) => {
+                    const s = (status || '').toUpperCase();
+                    if (['DONE', 'PRODUCTION_RELEASE', 'GTM_LAUNCH', 'CUSTOMER_FEEDBACK_COLLECTION', 'RETROSPECTIVE_AND_OKR_REVIEW', 'CLOSED'].includes(s)) return 'DONE';
+                    if (['CODE_REVIEW'].includes(s)) return 'CODE_REVIEW';
+                    if (['QA_TESTING', 'QA_AUTOMATION', 'STAGING_DEPLOYMENT', 'PRODUCT_ACCEPTANCE'].includes(s)) return 'QA_TESTING';
+                    if (['IN_PROGRESS', 'DEV_EXECUTION', 'BLOCKED', 'ARCHITECTURE_DESIGN', 'SPRINT_BACKLOG_REFINEMENT'].includes(s)) return 'IN_PROGRESS';
+                    return 'TODO';
+                };
+
+                const stageClass = (state) => {
+                    const idx = pipelineStages.findIndex(x => x.state === state);
+                    const curIdx = pipelineStages.findIndex(x => x.state === currentStage.value);
+                    if (state === 'BLOCKED' && currentStage.value !== 'BLOCKED') return 'step-pending';
+                    if (idx < curIdx) return 'step-done';
+                    if (idx === curIdx) return 'step-active';
+                    return 'step-pending';
+                };
+
+                const quotaClass = computed(() => {
+                    if (quotaUsage.value >= 95) return 'text-rose-400 font-bold';
+                    if (quotaUsage.value >= 80) return 'text-amber-400';
+                    return 'text-cyan-400';
+                });
+                const quotaBarClass = computed(() => {
+                    if (quotaUsage.value >= 95) return 'bg-rose-500';
+                    if (quotaUsage.value >= 80) return 'bg-amber-500';
+                    return 'bg-gradient-to-r from-cyan-500 to-emerald-400';
+                });
+                const systemStateClass = computed(() => {
+                    if (systemState.value === 'QUOTA_PAUSED') return 'bg-rose-950/60 border-rose-700/60 text-rose-400';
+                    if (systemState.value === 'HUMAN_GATE_WAITING') return 'bg-amber-950/60 border-amber-700/60 text-amber-400';
+                    return 'bg-emerald-950/60 border-emerald-700/60 text-emerald-400';
+                });
+                const systemStateIcon = computed(() => {
+                    if (systemState.value === 'QUOTA_PAUSED') return 'fa-solid fa-circle-pause';
+                    if (systemState.value === 'HUMAN_GATE_WAITING') return 'fa-solid fa-person-circle-exclamation';
+                    return 'fa-solid fa-circle-play';
+                });
+
+                const agentStatusClass = (status) => {
+                    if (status === 'ACTIVE') return 'bg-cyan-950 text-cyan-400 border-cyan-800';
+                    if (status === 'BUSY') return 'bg-amber-950 text-amber-400 border-amber-800';
+                    if (status === 'WAITING') return 'bg-violet-950 text-violet-400 border-violet-800';
+                    return 'bg-slate-800 text-slate-400 border-slate-700';
+                };
+
+                const formatTime = (ts) => new Date(ts).toLocaleString();
+
+                // MODULE 3: RAM inspector
+                const ramModal = ref({ open: false, agentId: '', content: '' });
+                const inspectAgentRAM = async (agentId) => {
+                    const path = '.agile_system/agent_workspaces/' + agentId + '/context.md';
+                    const content = await FILE_ENGINE.readTextFile(dirHandle.value, path);
+                    ramModal.value = { open: true, agentId, content: content || '# ACTIVE AGENT RAM: ' + agentId + '\nStatus: IDLE' };
+                };
+                const saveAgentRAM = async () => {
+                    const path = '.agile_system/agent_workspaces/' + ramModal.value.agentId + '/context.md';
+                    const ok = await FILE_ENGINE.writeTextFile(dirHandle.value, path, ramModal.value.content);
+                    if (ok && ramModal.value.agentId === activeAgentId.value) activeAgentRAM.value = ramModal.value.content;
+                    ramModal.value.open = false;
+                };
+
+                // MODULE 2: Task editor
+                const taskModal = ref({ open: false, isNew: false, form: {} });
+                const openTaskModal = (task) => {
+                    if (task) {
+                        taskModal.value = { open: true, isNew: false, form: { ...task } };
+                    } else {
+                        const maxNum = tasks.value.reduce((mx, t) => {
+                            const n = parseInt((t.id || '').replace(/\D/g, ''), 10);
+                            return isNaN(n) ? mx : Math.max(mx, n);
+                        }, 100);
+                        taskModal.value = {
+                            open: true,
+                            isNew: true,
+                            form: { id: 'TSK-' + (maxNum + 1), title: '', assigned_agent: 'dev_agent', status: 'TODO', points: 3, acceptance_criteria: 'Given ..., When ..., Then ...' }
+                        };
+                    }
+                };
+                const saveTask = async () => {
+                    const form = taskModal.value.form;
+                    if (!form.title) return;
+                    form.updated_at = new Date().toISOString();
+                    const idx = tasks.value.findIndex(t => t.id === form.id);
+                    if (idx >= 0) tasks.value[idx] = { ...form };
+                    else tasks.value.push({ ...form });
+                    await writeBoard();
+                    taskModal.value.open = false;
+                };
+                const deleteTask = async () => {
+                    tasks.value = tasks.value.filter(t => t.id !== taskModal.value.form.id);
+                    await writeBoard();
+                    taskModal.value.open = false;
+                };
+                const writeBoard = async () => {
+                    boardMeta.value.tasks = tasks.value;
+                    boardMeta.value.last_updated = new Date().toISOString();
+                    await FILE_ENGINE.writeJsonFile(dirHandle.value, '.agile_system/board.json', boardMeta.value);
+                };
+
+                // MODULE 4: Meetings
+                const viewMeeting = async (m) => {
+                    selectedMeeting.value = m;
+                    selectedMeetingContent.value = await FILE_ENGINE.readTextFile(dirHandle.value, m.path) || '';
+                };
+
+                // MODULE 5: Gates
+                const loadGates = async () => {
+                    const data = await FILE_ENGINE.readJsonFile(dirHandle.value, '.agile_system/gates.json');
+                    gates.value = (data && data.gates) ? data.gates : DEFAULT_GATES.map(g => ({ ...g }));
+                };
+                const saveGates = async () => {
+                    await FILE_ENGINE.writeJsonFile(dirHandle.value, '.agile_system/gates.json', { last_updated: new Date().toISOString(), gates: gates.value });
+                };
+                const resolveGate = async (gate, status) => {
+                    gate.status = status;
+                    gate.decision = status === 'APPROVED' ? 'Approved by founder: ' + (gate.founderInstruction || 'resume autonomous execution') : 'Halted: ' + (gate.founderInstruction || 'redirecting per founder instruction');
+                    gate.resolved_at = Date.now();
+                    await saveGates();
+                    if (gate.id === 'GATE-4' && status === 'APPROVED') systemState.value = 'RUNNING';
+                };
+                const gateClass = (gate) => gate.status === 'PENDING' ? 'border-amber-700/60' : gate.status === 'APPROVED' ? 'border-emerald-700/60' : 'border-rose-700/60';
+                const gateStatusClass = (gate) => gate.status === 'PENDING' ? 'bg-amber-950 text-amber-400 border-amber-800' : gate.status === 'APPROVED' ? 'bg-emerald-950 text-emerald-400 border-emerald-800' : 'bg-rose-950 text-rose-400 border-rose-800';
+
+                // MODULE 6: Delta Engine
+                const selectDeltaAgent = async (agentId) => {
+                    deltaAgent.value = agentId;
+                    await loadDeltaFiles();
+                };
+                const loadDeltaFiles = async () => {
+                    const id = deltaAgent.value;
+                    const root = dirHandle.value;
+                    const specs = await FILE_ENGINE.listDirectoryFiles(root, 'docs/product/specs');
+                    const specFile = specs[0] ? specs[0].path : 'docs/product/specs/feature.md';
+                    const meetings2 = await FILE_ENGINE.listDirectoryFiles(root, 'docs/meetings');
+                    const sessionFile = meetings2.find(f => f.name === 'latest_session.md') || meetings2[0];
+                    const sessionPath = sessionFile ? sessionFile.path : 'docs/meetings/latest_session.md';
+
+                    const paths = [
+                        { key: 'sot', label: 'Immutable Source of Truth', path: 'docs/strategy/user_intent_raw.md', color: 'text-cyan-400', textClass: 'text-cyan-300' },
+                        { key: 'spec', label: 'Current Task Acceptance Criteria', path: specFile, color: 'text-violet-400', textClass: 'text-violet-300' },
+                        { key: 'api', label: 'Architecture / OpenAPI Contract', path: 'docs/architecture/api_contract.md', color: 'text-emerald-400', textClass: 'text-emerald-300' },
+                        { key: 'session', label: 'Latest Session Decision Log', path: sessionPath, color: 'text-amber-400', textClass: 'text-amber-300' },
+                        { key: 'ram', label: 'Personal Agent RAM (context.md)', path: '.agile_system/agent_workspaces/' + id + '/context.md', color: 'text-violet-400', textClass: 'text-violet-300' }
+                    ];
+                    const files = [];
+                    for (const p of paths) {
+                        const content = await FILE_ENGINE.readTextFile(root, p.path);
+                        files.push({ ...p, content: content || '// File not found (or empty): ' + p.path });
+                    }
+                    deltaFiles.value = files;
+                };
+
+                return {
+                    isWorkspaceConnected, connectWorkspace, activeTab, navItems, kanbanColumns,
+                    pipelineStages, agentTiers, allAgents, currentStage, activeAgentId, activeAgentRAM,
+                    quotaUsage, quotaClass, quotaBarClass, systemState, systemStateClass, systemStateIcon,
+                    ceremonyState, tasks, boardMeta, meetings, selectedMeeting, selectedMeetingContent,
+                    gates, pendingGateCount, deltaAgent, deltaFiles, getTasksByColumn, stageClass,
+                    agentStatusClass, formatTime, ramModal, inspectAgentRAM, saveAgentRAM,
+                    taskModal, openTaskModal, saveTask, deleteTask, viewMeeting, resolveGate,
+                    gateClass, gateStatusClass, selectDeltaAgent
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>

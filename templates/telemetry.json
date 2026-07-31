@@ -1,0 +1,15 @@
+{
+  "sprints": [],
+  "current": {
+    "velocity": 0,
+    "cycle_time": 0,
+    "bugs": 0,
+    "deployments": 0,
+    "active_users": 0,
+    "retention_rate": 0,
+    "mrr": 0,
+    "okr_progress": {},
+    "research_spikes_run": 0,
+    "feasibility_go_rate": 0
+  }
+}

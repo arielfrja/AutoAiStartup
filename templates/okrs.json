@@ -1,0 +1,19 @@
+{
+  "quarter": "Q1",
+  "year": 2026,
+  "objectives": [
+    {
+      "id": "O1",
+      "objective": "",
+      "key_results": [
+        {
+          "id": "KR1",
+          "description": "",
+          "target": 0,
+          "current": 0,
+          "status": "NOT_STARTED"
+        }
+      ]
+    }
+  ]
+}
