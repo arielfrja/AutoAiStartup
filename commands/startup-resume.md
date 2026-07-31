@@ -36,7 +36,7 @@ Recover a previously initialized Startup Enterprise workspace that was paused or
 ## Usage
 
 ```
-/resume-enterprise
+/startup-resume
 ```
 
 Or from the dashboard: click "Resume from Snapshot" in the Command Center module.

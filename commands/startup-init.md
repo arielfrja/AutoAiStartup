@@ -186,7 +186,7 @@ Copy the canonical `${PLUGIN_ROOT}/dashboard/index.html` verbatim into `dashboar
 If the pipeline was stopped (host restart, crash, manual pause), run:
 
 ```bash
-/resume-enterprise
+/startup-resume
 ```
 
 This reads `.agile_system/system_snapshot.json` (if present) and each agent's `.agile_system/agent_workspaces/<id>/context.md`, unlocks the board, re-hydrates every agent's last checkpoint, and continues execution from the exact saved state. See `specs.md` §6.3 for the full recovery algorithm.

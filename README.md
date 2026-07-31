@@ -88,7 +88,7 @@ AutoAiStartup/
 ├── install.sh           # cross-CLI installer
 ├── package.json
 ├── agents/              # 16 agent system prompts (portable; no host paths)
-├── commands/            # slash commands: startup-init, agile-init, startup-dashboard
+├── commands/            # slash commands: startup-init, startup-dashboard, startup-resume
 ├── scripts/             # ceremony.sh, serve-dashboard.sh, control-tower-server.js, schedule-ceremonies.sh
 ├── dashboard/           # zero-backend Control Tower (Vue 3 + Tailwind via CDN)
 └── templates/           # files written by /startup-init into the target project
@@ -105,7 +105,7 @@ If your tool is not one of opencode / Claude Code / Codex / Aider / Copilot CLI 
 
 1. `./install.sh --target generic` writes the agents, commands, scripts, dashboard, skills to `$PLUGIN_TARGET_DIR` (or `~/.auto-ai-startup/`).
 2. Tell your tool to load each `agents/*.md` as a subagent system prompt (the frontmatter is YAML-compatible: `description`, `mode`, `permission`, optional `temperature`).
-3. Wire each `commands/*.md` as a slash command (`/startup-init`, `/agile-init`, `/startup-dashboard`).
+3. Wire each `commands/*.md` as a slash command (`/startup-init`, `/startup-dashboard`, `/startup-resume`).
 4. Run `scripts/schedule-ceremonies.sh <project_root>` for 24/7 cadence (Termux/Android only — elsewhere, schedule the three ceremonies yourself at 1h / 8h / 24h).
 5. Serve the dashboard via `scripts/serve-dashboard.sh` (Node 18+) or any static file server pointed at `dashboard/`.
 6. Use the YAML `permission:` block in each agent file as the source of truth for directory-level read/write access control (see `specs.md` §5).

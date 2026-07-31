@@ -327,7 +327,7 @@ System execution runs 24/7/365, governed by real-time token tracking against acc
 
 ### 6.3 Manual Resume & Interruption Recovery Protocol
 
-When the system runner is interrupted outside of quota pauses (process crash, host restart, manual stop, network partition), the `/resume-enterprise` command (or SM `resume_pipeline` action) performs a full state reconstruction:
+When the system runner is interrupted outside of quota pauses (process crash, host restart, manual stop, network partition), the `/startup-resume` command (or SM `resume_pipeline` action) performs a full state reconstruction:
 
 **Preconditions:**
 - Workspace was previously initialized via `/startup-init` (`.agile_system/` exists)

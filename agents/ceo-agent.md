@@ -44,7 +44,7 @@ Company leader. Authors and maintains the master vision (`docs/strategy/vision.m
 
 Autonomous by default — stop and request human input ONLY under these conditions:
 
-1. **Initial Seed Vision:** during initialization, capture company concept and seed goals into `docs/strategy/user_intent_raw.md` (written once by the human via `/agile-init`).
+1. **Initial Seed Vision:** during initialization, capture company concept and seed goals into `docs/strategy/user_intent_raw.md` (written once by the human via `/startup-init`).
 2. **External Financial & Legal Actions:** purchasing domains, subscribing to unapproved paid APIs/cloud resources, connecting live payment gateways (Stripe, PayPal) to production.
 3. **Fundamental Strategic Pivot:** product has failed core metrics and a full pivot beyond the user-defined OKRs is required.
 4. **Emergency Deadlock:** dev/QA looped 5+ consecutive times on the same bug with no tech-lead resolution.
