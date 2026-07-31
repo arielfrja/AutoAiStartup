@@ -154,7 +154,6 @@ and the master spec in \$PLUGIN_ROOT/specs.md.
 Available slash commands (in .claude/commands/):
 - /startup-init   scaffold the .agile_system/ + docs/ + experiments/ tree (16-agent company)
 - /agile-init     alias for /startup-init
-- /gauntlet       run a Gauntlet Loop (builder + critic iterative improvement)
 - /startup-dashboard     serve the zero-backend dashboard at http://localhost:8080
 
 Available subagents (in .claude/agents/): ceo, cpo, cmo, cso, cs,
