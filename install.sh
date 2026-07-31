@@ -155,7 +155,7 @@ Available slash commands (in .claude/commands/):
 - /startup-init   scaffold the .agile_system/ + docs/ + experiments/ tree (16-agent company)
 - /agile-init     alias for /startup-init
 - /gauntlet       run a Gauntlet Loop (builder + critic iterative improvement)
-- /serve-control-tower   serve the zero-backend dashboard at http://localhost:8080
+- /startup-dashboard     serve the zero-backend dashboard at http://localhost:8080
 
 Available subagents (in .claude/agents/): ceo, cpo, cmo, cso, cs,
 chief-scientist, research-scientist, ml-engineer, po, ux, tech-lead, sm, dev,

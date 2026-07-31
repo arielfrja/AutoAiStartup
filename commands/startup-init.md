@@ -179,7 +179,7 @@ Copy the canonical `${PLUGIN_ROOT}/dashboard/index.html` verbatim into `dashboar
 - 5-File Context Delta Inspector (exposes all three domain payloads: delivery / research / executive)
 - Zero backend via W3C File System Access API — the founder picks the repo root; the dashboard reads/writes `.agile_system/` and `docs/` every 2s.
 
-**Serve it:** `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/serve-control-tower`) starts a zero-dependency Node static server at `http://localhost:8080/dashboard`.
+**Serve it:** `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/startup-dashboard`) starts a zero-dependency Node static server at `http://localhost:8080/dashboard`.
 
 ## Resume After Interruption
 
@@ -194,7 +194,7 @@ This reads `.agile_system/system_snapshot.json` (if present) and each agent's `.
 ## Post-creation
 
 1. Run `bash ${PLUGIN_ROOT}/scripts/schedule-ceremonies.sh "$(pwd)"` to register the micro_sync (1h), sprint_cycle (8h), and exec_review (24h) Termux scheduled jobs (the optional `research_spike_review` cadence runs in-band with exec_review in the runner; no separate Termux job needed unless the user wants one). Ceremony events arrive via `.agile_system/ceremonies/*.sh` wrappers; SM orchestrates the pause/resume protocol (agents checkpoint to `.agile_system/agent_workspaces/<id>/context.md` before yielding).
-2. Serve the Control Tower with `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/serve-control-tower`) — it opens `http://localhost:8080/dashboard`, where the founder connects the repo folder via the File System Access API.
+2. Serve the Startup Dashboard with `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/startup-dashboard`) — it opens `http://localhost:8080/dashboard`, where the founder connects the repo folder via the File System Access API.
 3. Place `AGENTS.md` at the project root so the host CLI agent picks up the conventions. (Copy `${PLUGIN_ROOT}/AGENTS.md` and customize; the shipped copy already points at `specs.md` for the authoritative matrix.)
 4. Report the complete structure and explain the enterprise workflow (Phases 0 to 7):
 

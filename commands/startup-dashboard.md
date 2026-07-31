@@ -1,11 +1,11 @@
 ---
-description: Start the Control Tower dashboard (serves ./dashboard/ from the current project on localhost:8080) and open it in the browser.
+description: Start the Startup Dashboard (serves ./dashboard/ from the current project on localhost:8080) and open it in the browser.
 agent: sm-agent
 ---
 
-# Serve Control Tower
+# Startup Dashboard
 
-Launch the zero-backend Control Tower dashboard for the current project.
+Launch the zero-backend Startup Dashboard for the current project.
 
 1. Verify `dashboard/index.html` exists in the current project root (created by `startup-init`).
 2. Locate the canonical serve script in the plugin install root. Try, in order:
