@@ -1,11 +1,11 @@
 ---
-description: Bootstrap the Startup Enterprise Orchestration system (24/7 autonomous AI company) in the current project. Creates .agile_system/ (board, okrs, workflows, schedule, snapshot, archive, manifest, ceremonies), full docs/ tree (strategy, market, feedback, research, product, ux, architecture, meetings), experiments/ R&D sandbox, src/, tests/, infra/. 15 corporate roles + Gauntlet critic = 16 agents.
+description: Bootstrap the Startup Enterprise Orchestration system (24/7 autonomous AI company) in the current project. Creates .agile_system/ (board, okrs, workflows, schedule, snapshot, archive, manifest, ceremonies), full docs/ tree (strategy, market, feedback, research, product, ux, architecture, meetings), experiments/ R&D sandbox, src/, tests/, infra/. 15 corporate roles with embedded self-critique + higher-rank review.
 agent: sm-agent
 ---
 
 # Startup Enterprise System Initialization
 
-Scaffold the complete AI Startup Company framework in the current project root. Transforms the repo into an autonomous multi-agent company: Layer 1 (C-suite: CEO/CPO/CMO/CSO/CS) defines strategy and direction, Layer 2 (R&D Arm: VP R&D / Research Scientist / ML Engineer) de-risks high-uncertainty algorithms in an isolated sandbox, Layer 3 (Product & Architecture) translates strategy into shippable specs, Layer 4 (Delivery) ships it through the Gauntlet quality gates.
+Scaffold the complete AI Startup Company framework in the current project root. Transforms the repo into an autonomous multi-agent company: Layer 1 (C-suite: CEO/CPO/CMO/CSO/CS) defines strategy and direction, Layer 2 (R&D Arm: VP R&D / Research Scientist / ML Engineer) de-risks high-uncertainty algorithms in an isolated sandbox, Layer 3 (Product & Architecture) translates strategy into shippable specs, Layer 4 (Delivery) ships it through embedded self-critique + higher-rank review quality gates.
 
 ## Directories to create
 
@@ -73,7 +73,7 @@ The plugin ships templates in its own `templates/` directory. Copy each template
 - `.agile_system/schedule.json`           ← copy `templates/schedule.json` (includes `research_spike_review` cadence)
 - `.agile_system/ceremony_state.json`     ← copy `templates/ceremony_state.json`
 - `.agile_system/system_snapshot.json`    ← copy `templates/system_snapshot.json`
-- `.agile_system/manifest.md`             ← copy `templates/manifest.md` (16 agents = 15 corp + critic)
+- `.agile_system/manifest.md`             ← copy `templates/manifest.md` (15 agents)
 
 ### Skills (from `${PLUGIN_ROOT}/templates/skills/`)
 
@@ -103,7 +103,6 @@ Copy each of these into `.agile_system/agents/` with the underscore form of the 
 - `dev_agent.md` ← `agents/dev-agent.md`
 - `qa_agent.md` ← `agents/qa-agent.md`
 - `devops_agent.md` ← `agents/devops-agent.md`
-- `critic_agent.md` ← `agents/critic-agent.md`
 
 ### Per-agent L1 RAM checkpoint (`.agile_system/agent_workspaces/<agent_id>/context.md`)
 
@@ -182,6 +181,16 @@ Copy the canonical `${PLUGIN_ROOT}/dashboard/index.html` verbatim into `dashboar
 
 **Serve it:** `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/serve-control-tower`) starts a zero-dependency Node static server at `http://localhost:8080/dashboard`.
 
+## Resume After Interruption
+
+If the pipeline was stopped (host restart, crash, manual pause), run:
+
+```bash
+/resume-enterprise
+```
+
+This reads `.agile_system/system_snapshot.json` (if present) and each agent's `.agile_system/agent_workspaces/<id>/context.md`, unlocks the board, re-hydrates every agent's last checkpoint, and continues execution from the exact saved state. See `specs.md` §6.3 for the full recovery algorithm.
+
 ## Post-creation
 
 1. Run `bash ${PLUGIN_ROOT}/scripts/schedule-ceremonies.sh "$(pwd)"` to register the micro_sync (1h), sprint_cycle (8h), and exec_review (24h) Termux scheduled jobs (the optional `research_spike_review` cadence runs in-band with exec_review in the runner; no separate Termux job needed unless the user wants one). Ceremony events arrive via `.agile_system/ceremonies/*.sh` wrappers; SM orchestrates the pause/resume protocol (agents checkpoint to `.agile_system/agent_workspaces/<id>/context.md` before yielding).
@@ -199,15 +208,15 @@ PHASE 1: EXECUTIVE STRATEGY & OKR SETTING  -> CEO (vision, OKRs), CSO (business_
 PHASE 2: MARKET DISCOVERY & FEEDBACK       -> CMO (audiences, GTM) + CS (insights)
 PHASE 3: MACRO ROADMAP ALIGNMENT           -> CPO (synthesizes strategy + feasibility + market into roadmap.md)
 PHASE 4: SPRINT REFINEMENT & TECH DESIGN   -> PO (user stories) + UX (wireframes) + Tech Lead (RFC/ADR)
-PHASE 5: AGILE DEVELOPMENT & TDD INNER LOOP -> Dev refactors PoC into production src/ (R-G-R) -> DEV_CRITIC_LOOP (Gauntlet) -> CODE_REVIEW
-PHASE 6: CI/CD PIPELINE, QA & ACCEPTANCE   -> DevOps (staging) -> QA (Playwright E2E) -> QA_CRITIC_LOOP (Gauntlet) -> PO acceptance
+PHASE 5: AGILE DEVELOPMENT & TDD INNER LOOP -> Dev refactors PoC into production src/ (R-G-R) -> self-critique + Tech Lead review -> CODE_REVIEW
+PHASE 6: CI/CD PIPELINE, QA & ACCEPTANCE   -> DevOps (staging) -> QA (Playwright E2E) -> self-critique + PO review -> PO acceptance
 PHASE 7: PRODUCTION RELEASE & RETROSPECTIVE -> DevOps (prod) -> CMO (GTM) -> CS (feedback) -> CEO (OKR review) -> loop back to PHASE 1
 ```
 
 **Key differences from the previous 13-agent pipeline:**
 1. **R&D Arm** (specs §5): CPO or Tech Lead can route a high-risk feature into `RESEARCH_FEASIBILITY_SPIKE` instead of letting it stall `src/`. The state branches from `MARKET_DISCOVERY`: Go advances to `ROADMAP_BUILDING`; No-Go returns to `STRATEGY_DEFINITION` with findings.
 2. **Three 5-File payloads** (specs §4.2): Delivery, Research, and Executive domains each have their own 5 files. The runner MUST inject the right set per subagent. See `.agile_system/skills/context_loader.md`.
-3. **Gauntlet quality gates** (unchanged): After dev codes -> `DEV_CRITIC_LOOP` (one gap per round, loop to bar). After QA -> `QA_CRITIC_LOOP`. Quality bar is set by PO per story.
+3. **Embedded self-critique + higher-rank review** (no dedicated critic agent): After dev codes -> self-critique against quality bar -> Tech Lead reviews (CODE_REVIEW). After QA -> self-critique against acceptance criteria -> PO reviews (PRODUCT_ACCEPTANCE). Quality bar is set by PO per story.
 4. **OKRs in `okrs.json`** — CEO evaluates at `RETROSPECTIVE_AND_OKR_REVIEW`; loop restarts at strategy. Telemetry now also tracks `research_spikes_run` and `feasibility_go_rate`.
 
 **24/7 Autonomous Operation (see `schedule.json`):**

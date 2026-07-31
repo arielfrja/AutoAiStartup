@@ -3,12 +3,12 @@
 ## Project Purpose
 This repository is the canonical, installable source for the **Autonomous AI Startup Company** framework: a 24/7 multi-agent enterprise that runs strategy, R&D, product, engineering, QA, release, growth, and customer success autonomously. See `specs.md` for the master enterprise specification.
 
-## The 16-Agent Enterprise (15 corporate roles + Gauntlet critic)
+## The 15-Agent Enterprise (15 corporate roles)
 - **Layer 1 — Executive:** `ceo-agent`, `cpo-agent`, `cmo-agent`, `cso-agent`, `cs-agent`
 - **Layer 2 — R&D:** `chief-scientist-agent` (VP R&D), `research-scientist-agent`, `ml-engineer-agent`
 - **Layer 3 — Product & Architecture:** `po-agent`, `ux-agent`, `tech-lead-agent`
 - **Layer 4 — Delivery:** `sm-agent`, `dev-agent`, `qa-agent`, `devops-agent`
-- **Quality gate:** `critic-agent` (read-only Gauntlet critic)
+- **Quality gates:** Embedded self-critique + higher-rank review (no dedicated critic agent)
 
 ## The 5-File Context Delta Injection Rule
 Subagents are NEVER injected with full chat history. The runner loads exactly 5 files per domain before invocation:

@@ -1,4 +1,4 @@
-# STARTUP MULTI-AGENT MANIFEST (16 AGENTS = 15 CORPORATE ROLES + GAUNTLET CRITIC)
+# STARTUP MULTI-AGENT MANIFEST (15 AGENTS = 15 CORPORATE ROLES)
 
 ## Agent: CEO
 - ID: ceo-agent
@@ -90,9 +90,3 @@
 - System Prompt: .agile_system/agents/ux_agent.md
 - Write: [docs/ux/]
 - Triggers: [FEATURE_SCOPED_BY_PO]
-
-## Agent: Gauntlet Critic
-- ID: critic-agent
-- System Prompt: .agile_system/agents/critic_agent.md
-- Write: NONE (read-only)
-- Triggers: [DEV_CRITIC_LOOP, QA_CRITIC_LOOP]

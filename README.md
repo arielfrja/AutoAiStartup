@@ -1,10 +1,10 @@
 # AutoAiStartup
 
-> The canonical, installable source for the **Autonomous AI Startup Company** framework — a 24/7 multi-agent enterprise that runs strategy, R&D, product, engineering, QA, release, growth, and customer success autonomously. 15 corporate subagents + 1 read-only Gauntlet critic, zero-loss memory, R&D spike sandbox.
+> The canonical, installable source for the **Autonomous AI Startup Company** framework — a 24/7 multi-agent enterprise that runs strategy, R&D, product, engineering, QA, release, growth, and customer success autonomously. 15 corporate subagents, zero-loss memory, R&D spike sandbox.
 
 ## What it gives you
 
-16 specialized AI subagents organised in a corporate structure, orchestrated by a Scrum Master through a deterministic state machine, with:
+15 specialized AI subagents organised in a corporate structure, orchestrated by a Scrum Master through a deterministic state machine, with:
 
 - **Layer 1 — Executive:** `ceo-agent`, `cpo-agent`, `cmo-agent`, `cso-agent`, `cs-agent`
 - **Layer 2 — R&D Arm:** `chief-scientist-agent` (VP R&D), `research-scientist-agent`, `ml-engineer-agent` — de-risk unproven algorithms in `experiments/` before they touch `src/`

@@ -325,6 +325,64 @@ System execution runs 24/7/365, governed by real-time token tracking against acc
   5. Suspend system runner loop until quota resets.
 * **Auto-Recovery:** Upon quota period reset, the runner loads `system_snapshot.json`, unlocks `board.json`, and resumes subagents from their exact saved local context.
 
+### 6.3 Manual Resume & Interruption Recovery Protocol
+
+When the system runner is interrupted outside of quota pauses (process crash, host restart, manual stop, network partition), the `/resume-enterprise` command (or SM `resume_pipeline` action) performs a full state reconstruction:
+
+**Preconditions:**
+- Workspace was previously initialized via `/startup-init` (`.agile_system/` exists)
+- At minimum, `.agile_system/agent_workspaces/<agent_id>/context.md` files exist for active agents
+- Optionally, a `.agile_system/system_snapshot.json` exists from a prior Safe Snapshot
+
+**Recovery Algorithm:**
+
+1. **Snapshot Detection:** Read `.agile_system/system_snapshot.json`. If present and `board_locked: true`, treat as a quota-pause recovery. If absent or `board_locked: false`, treat as a cold-interrupt recovery.
+
+2. **Agent State Hydration:** For each of the 15 corporate agent directories in `.agile_system/agent_workspaces/`:
+   - Read `context.md` → extract `Active Task ID`, `Status`, `Mental Model`, `Working Variables`, `Immediate Next Action`
+   - Build in-memory map: `agent_id → { task_id, status, next_action, context }`
+   - If `context.md` is missing for an agent, that agent starts fresh (no active task)
+
+3. **Board State Reconstruction:**
+   - Read `.agile_system/board.json`
+   - For each task with `status: IN_PROGRESS` (or `DEV_EXECUTION`, `QA_AUTOMATION`, `CODE_REVIEW`, `STAGING_DEPLOYMENT`, `RESEARCH_FEASIBILITY_SPIKE`):
+     - Verify the `assigned_agent` has a matching hydrated context
+     - If context exists → mark task as `RESUMING`
+     - If context missing → mark task as `BLOCKED` (requires human triage)
+
+4. **Lock Release & Ceremony Reset:**
+   - If `board_locked: true` in snapshot → set `board_locked: false` in `board.json`
+   - Clear any `sprint_status: "QUOTA_PAUSED"` → restore previous sprint status
+   - Write `.agile_system/ceremony_state.json` = `{ "status": "IDLE", "name": "", "started_at": "", "participants": [], "log": "" }`
+
+5. **Agent Wake Sequence (parallel for independent agents):**
+   - For each agent with a hydrated context and `RESUMING` task:
+     - Invoke the agent with the **5-File Domain Payload** (per Section 4.2) **PLUS** its personal `context.md` as the 6th injected file (the resume delta)
+     - Agent reads `Immediate Next Action` from `context.md` and continues execution
+     - Agent updates its `context.md` in real-time as it progresses
+
+6. **Pipeline Resume Trigger:**
+   - SM reads the reconstructed `board.json` and `workflows.json`
+   - For each task in a `RESUMING` state, SM invokes the `on_enter` agent for that task's current column (state)
+   - The `on_enter` agent receives the full 5-File payload + the builder's `context.md` resume delta
+   - Work continues from the exact line-level checkpoint
+
+7. **Ceremony Re-registration:**
+   - Execute `bash ${PLUGIN_ROOT}/scripts/schedule-ceremonies.sh "<project_root>"` to re-arm the 1h/8h/24h Termux jobs
+   - If the interruption duration exceeded a ceremony window, the next scheduled run fires at the next natural interval (no backfill)
+
+**Cold-Interrupt Fallback (no snapshot):**
+If `system_snapshot.json` is absent or corrupted:
+- SM scans `board.json` for tasks with `status` in `[IN_PROGRESS, DEV_EXECUTION, QA_AUTOMATION, CODE_REVIEW, STAGING_DEPLOYMENT, RESEARCH_FEASIBILITY_SPIKE]`
+- SM reads each `agent_workspaces/<id>/context.md` as the sole truth
+- Steps 4–7 proceed identically; the only difference is no `board_locked` to clear
+
+**Recovery Completeness Guarantee:**
+- No work is lost: every agent's last written `context.md` line is the resume point
+- No duplicate work: `task_id` and `retry_count` in `board.json` are preserved
+- No state drift: `okrs.json`, `telemetry.json`, `workflows.json` are read-only during recovery
+- Audit trail: SM writes a `docs/meetings/YYYY-MM-DD_HHMM_RESUME_session.md` log with **Approved Decisions** (resume initiated), **Assigned Tasks** (each agent's next action), **Hard Metrics** (tasks recovered, agents woken, time since interruption)
+
 ### 6.2 AI Sync Ceremonies
 Syncs execute asynchronously via Structured Data Exchange (JSON/MD file writes):
 
