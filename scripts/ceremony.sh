@@ -1,5 +1,8 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # ceremony.sh — Termux:API ceremony state manager for the Startup Enterprise plugin.
+# v2 (2026-08-03): added stale-session watchdog — a session stuck IN_SESSION longer than
+# its staleness limit is auto-closed with an ANOMALY RECOVERY notification, so a crashed
+# tick can NEVER deadlock the scheduler again (root cause of the 19:23 micro_sync stall).
 # Usage: ceremony.sh <project_root> start|end|status [ceremony_name]
 set -u
 
@@ -24,12 +27,38 @@ case "$ACTION" in
     if [ -f "$STATE" ]; then cat "$STATE"; else echo '{"status":"IDLE"}'; fi
     ;;
   start)
+    NOW="$(date +%Y-%m-%d_%H%M)"
+    STALE_HOURS=3
+    case "$NAME" in
+      sprint_cycle) STALE_HOURS=14 ;;
+      exec_review) STALE_HOURS=26 ;;
+    esac
     if [ -f "$STATE" ] && grep -q '"status":"IN_SESSION"' "$STATE"; then
-      echo "ceremony already in session: $(cat "$STATE")"
-      exit 0
+      STALE="$(python3 - "$STATE" "$STALE_HOURS" <<'PYAGE'
+import json,sys,datetime
+try:
+    s=json.load(open(sys.argv[1]))
+    d=datetime.datetime.strptime(s.get('started_at',''),'%Y-%m-%d_%H%M')
+    age=(datetime.datetime.now()-d).total_seconds()/3600.0
+    print('1' if age>float(sys.argv[2]) else '0')
+except Exception:
+    print('0')
+PYAGE
+)"
+      if [ "$STALE" = "1" ]; then
+        OLD_STARTED="$(python3 -c "import json,sys;print(json.load(open('$STATE')).get('started_at','?'))")"
+        cat > "$STATE" <<EOF
+{"status":"IDLE","last_ceremony":"${NAME}_STALE_AUTO_RECOVERED","ended_at":"$NOW"}
+EOF
+        termux-notification --title "ANOMALY RECOVERY: stale $NAME session auto-closed" \
+          --content "Stale since $OLD_STARTED — watchdog reset to IDLE; new session starting." 2>/dev/null || true
+        echo "stale $NAME session (since $OLD_STARTED) auto-recovered by watchdog"
+      else
+        echo "ceremony already in session: $(cat "$STATE")"
+        exit 0
+      fi
     fi
     mkdir -p "$PROJECT/.agile_system" "$PROJECT/docs/meetings"
-    NOW="$(date +%Y-%m-%d_%H%M)"
     LOG="docs/meetings/${NOW}_${NAME}_session.md"
     cat > "$STATE" <<EOF
 {"status":"IN_SESSION","name":"$NAME","started_at":"$NOW","participants":$PARTICIPANTS,"log":"$LOG"}
@@ -45,10 +74,13 @@ EOF
 
 ## Hard Metrics
 - (number only, no narrative)
+
+## Conversation
+- Shared space. Leader (sm-agent / ceo-agent) opens; participants append when addressed or when they have something to say. Agents speak in their own words — no scripting.
 EOF
     termux-notification --title "MEETING STARTED: $NAME" \
       --content "Participants pause their current tasks now. Log: $LOG" \
-      --action "termux-open-url ${CONTROL_TOWER_URL:-http://localhost:8080/dashboard}#/meetings" 2>/dev/null || true
+      --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/meetings" 2>/dev/null || true
     echo "ceremony $NAME started -> $LOG"
     ;;
   end)
@@ -58,7 +90,7 @@ EOF
 EOF
     termux-notification --title "MEETING ENDED: $NAME" \
       --content "Participants resume their paused tasks." \
-      --action "termux-open-url ${CONTROL_TOWER_URL:-http://localhost:8080/dashboard}#/overview" 2>/dev/null || true
+      --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/overview" 2>/dev/null || true
     echo "ceremony $NAME ended"
     ;;
   *)

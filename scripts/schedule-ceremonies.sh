@@ -37,6 +37,12 @@ schedule() {
   cat > "$wrapper" <<EOF
 #!/data/data/com.termux/files/usr/bin/bash
 bash "$CEREMONY" "$PROJECT" start "$name"
+if command -v timeout >/dev/null 2>&1; then
+  timeout 90 bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
+else
+  bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
+fi
+bash "$CEREMONY" "$PROJECT" end "$name"
 EOF
   chmod +x "$wrapper"
   termux-job-scheduler --job-id "$id" --script "$wrapper" --period-ms "$period_ms" --persisted true
