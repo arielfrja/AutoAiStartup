@@ -14,11 +14,28 @@ PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 NAME="${2:?}"
 STATE="$PROJECT/.agile_system/ceremony_state.json"
 OPENCODE=/data/data/com.termux/files/home/.local/share/reflex/bun/bin/opencode
+# Bootstrap env for termux-job-scheduler (minimal env: PATH=/usr/bin, no BUN_INSTALL/LD_PRELOAD).
+# Without these, bun-termux cannot find its shim -> opencode exits with
+# "bun-termux: shim not found" -> empty reply -> "(no reply)" in the session log.
+export BUN_INSTALL="${BUN_INSTALL:-$HOME/.local/share/reflex/bun}"
+case ":$PATH:" in
+  *:"$BUN_INSTALL/bin":*) ;;
+  *) export PATH="$BUN_INSTALL/bin:$PATH" ;;
+esac
+case ":${LD_PRELOAD:-}:" in
+  *:/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so:*) ;;
+  *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so" ;;
+esac
 if [ "${OPENCODE_DRY_RUN:-0}" = "1" ]; then OPENCODE="echo [DRY]"; fi
 MAX_TOTAL_TURNS="${CEREMONY_MAX_TURNS:-30}"
 MAX_PER_AGENT="${CEREMONY_MAX_PER_AGENT:-3}"
 MAX_LEADER_ROUNDS="${CEREMONY_MAX_LEADER_ROUNDS:-4}"
 AGENT_TIMEOUT="${CEREMONY_AGENT_TIMEOUT:-420}"  # per-agent CLI timeout (s); model startup ~50s + real work 3-5min
+# Force a working model (default opencode/deepseek-v4-flash-free) and skip broken
+# MCP servers (--pure). Default google/gemini-3.5-flash hit free-tier quota -> agents
+# retry forever -> empty reply -> "(no reply)". Override with CEREMONY_MODEL if needed.
+MODEL="${CEREMONY_MODEL:-opencode/deepseek-v4-flash-free}"
+OPENCODE_EXTRA="${CEREMONY_OPENCODE_EXTRA:---pure --model $MODEL}"
 
 # ---- leader mapping by ceremony (must match ceremony.sh) ---------
 LEADER="sm-agent"
@@ -100,15 +117,25 @@ ctx_append() { # speaker body
   } >> "$LOG"
 }
 
-# invoke one agent via CLI, capture reply text
+# invoke one agent via CLI, capture reply text (retries transient provider 503s)
 invoke_agent() { # agent prompt -> prints reply text
   local agent="$1" prompt="$2"
   if [ "${OPENCODE_DRY_RUN:-0}" = "1" ]; then
     echo "[dry-run:$agent] Acknowledged. Done: reviewed shared context. Doing: aligned with ceremony plan. Blocked: none."
     return 0
   fi
-  local out
-  out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run --agent "$agent" --format json --auto "$prompt" 2>/dev/null)"  # --auto: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply
+  local out="" attempt=0
+  while [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ]; do
+    attempt=$((attempt+1))
+    out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>/dev/null)"  # --auto: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply
+    case "$out" in
+      *'"type":"error"'*|"") 
+        echo "[ceremony-run] $agent attempt $attempt yielded no text (provider busy/timeout) — retrying in 20s" >&2
+        [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep 20
+        ;;
+      *) break ;;
+    esac
+  done
   printf '%s\n' "$out" | python3 "$(dirname "$0")/parse-reply.py"
 }
 
@@ -150,7 +177,41 @@ case "$CEREM" in
   exec_review) PLAN_CTX="docs/strategy/okrs.md, .agile_system/telemetry.json, docs/strategy/user_intent_raw.md" ;;
   sprint_cycle) PLAN_CTX=".agile_system/board.json (sprint tasks), docs/strategy/okrs.md" ;;
 esac
+QA_GAMES="1. The Press Conference (absurd event; speaker hands off by assigning a fake title like 'National Minister of Bird Affairs').
+2. The Suspect Lineup (absurd crime; fake alibi, then blame another player with fabricated evidence).
+3. Breaking News Broadcast (rolling news; on-scene reporter tosses to an 'expert').
+4. The Startup Pitch (ridiculous product; CEO hands off to CTO/Marketing/Design)."
+
+# ---- phase 0: MEETING PLAN — written into the session log ----------
+if [ "${CEREMONY_QA:-0}" = "1" ]; then
+  LEADER="qa-agent"
+  PLAN_GOAL="QA TEST: verify agents communicate in real-time by playing a social game. Game roles are NOT tied to company roles — any agent plays any role."
+else
+  PLAN_GOAL="align on blockers, decisions, and assigned actions from $PLAN_CTX."
+fi
+{
+  echo ""
+  echo "## Meeting Plan"
+  echo ""
+  echo "- Ceremony: $CEREM"
+  echo "- Facilitator: $LEADER"
+  echo "- Participants: $(echo "$PARTICIPANTS" | tr '|' ' ')"
+  echo "- Opened: $TS"
+  echo "- Goal: $PLAN_GOAL"
+  if [ "${CEREMONY_QA:-0}" = "1" ]; then
+    echo "- Game pool (QA tests):"
+    echo "$QA_GAMES" | sed 's/^/  - /'
+  fi
+  echo "- Rules: speak in your own words; append under '### <name> (HH:MM)'; tag '@peer' to hand off."
+} >> "$LOG"
+
+if [ "${CEREMONY_QA:-0}" = "1" ]; then
+OPEN="$(invoke_agent "$LEADER" "You are the qa-agent running a QA ceremony to test whether AutoAiStartup agents communicate in real-time. Pick ONE game from this pool:
+$QA_GAMES
+Game roles are NOT tied to company roles — every agent plays any role you assign. OPEN the game: invent the absurd premise, take the first role yourself in your opening message, and TAG the next participant with an @mention (assign them a fake title), e.g. '@dev-agent, as National Minister of Bird Affairs, what do you say?'. Return ONLY your opening message (must include an @mention to hand off).")"
+else
 OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, facilitator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony by writing a greeting in the shared context file at $LOG: state the session goal from the plan and TAG the next participant to speak with an @mention — e.g. '@tech-lead what do you think about that?'. Speak in your own words. Return ONLY your opening message (may contain @mentions).")"
+fi
 if [ -n "$OPEN" ]; then
   ctx_append "$LEADER" "$OPEN"
   append_entry "$LEADER" "status" "$OPEN" >/dev/null
@@ -216,7 +277,11 @@ done
 
 # ---- phase 3: CLOSURE (always runs — idempotent: writes summary + closes board) ---
 echo "[ceremony-run] CLOSURE: $LEADER synthesizes summary + actions"
+if [ "${CEREMONY_QA:-0}" = "1" ]; then
+CLOSE="$(invoke_agent "$LEADER" "You are the qa-agent. Read the FULL shared context at $LOG (the social game just played). Assess the inter-agent communication: did each agent answer their @mention, stay in character, build on the previous message, and hand off cleanly to the next? Reply with EXACTLY one line: 'QA_VERDICT: WORKS' if the chain flowed well, or 'QA_VERDICT: FAIL <short reason>' if agents missed mentions, replied empty, or broke the chain.")"
+else
 CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON.")"
+fi
 python3 - "$BOARD" "$CLOSE" "$(date +%Y-%m-%d_%H%M)" <<'PY'
 import json,re,sys
 p,close,closed=sys.argv[1:4]
@@ -232,6 +297,32 @@ b["meeting_state"]="CLOSED"; b["closed_at"]=closed
 json.dump(b,open(p,"w"),indent=2)
 PY
 ctx_append "$LEADER" "**[ceremony closed]** Summary: ${CLOSE}"
+
+# ---- phase 3.5: QA GATE — record verdict; on FAIL delegate back to developer ----
+if [ "${CEREMONY_QA:-0}" = "1" ]; then
+  case "$CLOSE" in
+    *"QA_VERDICT: WORKS"*|*"WORKS"*)
+      QA_RESULT="WORKS"
+      echo "[ceremony-run] QA VERDICT: WORKS"
+      python3 - "$BOARD" <<'PY'
+import json,sys
+b=json.load(open(sys.argv[1])); b["qa_verdict"]="WORKS"; json.dump(b,open(sys.argv[1],"w"),indent=2)
+PY
+      ;;
+    *)
+      QA_RESULT="FAIL"
+      echo "[ceremony-run] QA VERDICT: FAIL — delegating back to developer"
+      FIX="$(invoke_agent "dev-agent" "You are the dev-agent. The qa-agent reports the ceremony FAILED: $CLOSE. Analyze the shared context at $LOG and the ceremony engine behavior; reply with CONCRETE fixes so agent-to-agent communication works (mention handling, reply quality, hand-offs). Return ONLY your fix recommendations, 3-5 bullet points.")"
+      if [ -n "$FIX" ] && [ "$FIX" != "(no reply)" ]; then
+        ctx_append "dev-agent" "**[qa fix]** $FIX"
+        python3 - "$BOARD" "$FIX" <<'PY'
+import json,sys
+b=json.load(open(sys.argv[1])); b["qa_verdict"]="FAIL"; b["qa_fix"]=sys.argv[2]; json.dump(b,open(sys.argv[1],"w"),indent=2)
+PY
+      fi
+      ;;
+  esac
+fi
 
 # ---- phase 4: DISPATCH — each participant pulls info into own RAM --
 echo "[ceremony-run] DISPATCH: participants extract ceremony info into RAM"
