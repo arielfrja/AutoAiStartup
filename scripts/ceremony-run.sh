@@ -108,37 +108,8 @@ invoke_agent() { # agent prompt -> prints reply text
     return 0
   fi
   local out
-  out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run --agent "$agent" --format json "$prompt" 2>/dev/null)"
-  echo "$out" | python3 - <<'PY'
-import sys,json
-try:
-    raw=sys.stdin.read()
-    txt=""
-    for ln in raw.splitlines():
-        try:
-            ev=json.loads(ln)
-            if isinstance(ev,dict):
-                v=ev.get("text") or ev.get("message") or ev.get("result")
-                if not v and isinstance(ev.get("part"),dict):
-                    v=ev["part"].get("text") or ev["part"].get("content")
-                if v: txt=(v if isinstance(v,str) else json.dumps(v))
-        except Exception:
-            pass
-    if txt: print(txt[:4000]); sys.exit()
-    for ln in raw.splitlines():
-        ln=ln.strip()
-        if ln.startswith("{"):
-            try:
-                ev=json.loads(ln); pt=ev.get("part",{})
-                if isinstance(pt,dict) and pt.get("text"):
-                    print(pt["text"][:4000]); break
-            except Exception:
-                pass
-    else:
-        print("(no reply)")
-except Exception as e:
-    print("(reply parse failed: %s)" % e)
-PY
+  out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run --agent "$agent" --format json --auto "$prompt" 2>/dev/null)"  # --auto: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply
+  printf '%s\n' "$out" | python3 "$(dirname "$0")/parse-reply.py"
 }
 
 # scan context file: print unconsumed mentions @agent (one per line)
