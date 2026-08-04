@@ -49,7 +49,7 @@
                         <span class="truncate">AI STARTUP</span>
                         <span class="text-[10px] md:text-xs px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/50 font-mono">v2.4</span>
                     </h1>
-                    <p class="text-[10px] text-slate-400 font-mono hidden sm:block">File System Direct Core</p>
+                    <p class="text-[10px] text-slate-400 font-mono hidden sm:block">HTTP + File System Core</p>
                 </div>
             </div>
 
@@ -111,26 +111,30 @@
             <!-- MAIN CONTENT AREA -->
             <main class="flex-1 overflow-y-auto custom-scrollbar p-3 md:p-6 w-full">
 
-                <!-- WORKSPACE PROMPT BANNER -->
-                <div v-if="!isWorkspaceConnected" class="glass-panel border-l-4 border-cyan-500 p-6 md:p-8 rounded-r-xl text-center max-w-xl mx-auto my-6 md:my-12 space-y-4">
+                <!-- WORKSPACE PROMPT BANNER (shown only while no board data is available) -->
+                <div v-if="!boardReady" class="glass-panel border-l-4 border-cyan-500 p-6 md:p-8 rounded-r-xl text-center max-w-xl mx-auto my-6 md:my-12 space-y-4">
                     <i class="fa-solid fa-folder-tree text-4xl md:text-5xl text-cyan-400"></i>
-                    <h2 class="text-lg md:text-xl font-bold text-white">Connect Local Workspace Directory</h2>
-                    <p class="text-xs text-slate-400">
-                        Connects directly to your local project folder via the browser File System Access API. Zero backend server required.
-                    </p>
-                    <button @click="connectWorkspace" class="w-full sm:w-auto px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs md:text-sm rounded-lg transition-colors">
-                        Select Framework Root Folder
+                    <h2 class="text-lg md:text-xl font-bold text-white">{{ isLoading ? 'Loading board…' : 'Control Tower' }}</h2>
+                    <p class="text-xs text-slate-400">{{ bannerText() }}</p>
+                    <button v-if="fsSupported()" @click="connectWorkspace" class="w-full sm:w-auto px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs md:text-sm rounded-lg transition-colors">
+                        Select Framework Root Folder (read/write)
                     </button>
+                    <p v-if="statusMsg" class="text-[10px] text-amber-400 font-mono">{{ statusMsg }}</p>
                 </div>
 
                 <!-- TAB 1: KANBAN BOARD MANAGEMENT (MOBILE TABBED VIEW) -->
-                <div v-if="isWorkspaceConnected && activeTab === 'kanban'" class="space-y-4">
+                <div v-if="boardReady && activeTab === 'kanban'" class="space-y-4">
                     <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
                         <div>
                             <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
                                 <i class="fa-solid fa-kanban text-cyan-400"></i> Agile Task Board
                             </h2>
                             <p class="text-[10px] md:text-xs text-slate-400 font-mono">Path: .agile_system/board.json</p>
+                            <span class="inline-flex items-center gap-1 mt-1 text-[9px] md:text-[10px] font-mono px-2 py-0.5 rounded-full border"
+                                  :class="dataSource === 'local' ? 'bg-emerald-950 border-emerald-800 text-emerald-400' : 'bg-cyan-950 border-cyan-800 text-cyan-400'">
+                                <i class="fa-solid" :class="dataSource === 'local' ? 'fa-folder-open' : 'fa-server'"></i>
+                                {{ sourceLabel() }}
+                            </span>
                         </div>
                         <button @click="openTaskModal(null)" class="w-full sm:w-auto px-3 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center gap-1.5">
                             <i class="fa-solid fa-plus"></i> Inject User Story
@@ -164,18 +168,43 @@
                                      class="p-3 bg-slate-900 rounded-lg border border-slate-800 hover:border-slate-700 active:scale-[0.98] transition-all cursor-pointer space-y-2">
                                     <div class="flex justify-between text-[10px] font-mono">
                                         <span class="text-cyan-400 font-bold">{{ task.id }}</span>
-                                        <span class="text-slate-400">{{ task.assigned_agent }}</span>
+                                        <span class="text-slate-400">{{ task.assignee || task.assigned_agent || task.owner || 'unassigned' }}</span>
                                     </div>
-                                    <h4 class="text-xs font-semibold text-slate-200">{{ task.title }}</h4>
-                                    <p class="text-[11px] text-slate-400 line-clamp-2">{{ task.acceptance_criteria }}</p>
+                                    <h4 class="text-xs font-semibold text-slate-200">{{ task.title || task.id }}</h4>
+                                    <p class="text-[11px] text-slate-400 line-clamp-2">{{ task.description || task.acceptance_criteria || task.source || '' }}</p>
+                                    <div class="flex items-center gap-1.5 pt-1">
+                                        <span v-if="task.priority" class="text-[9px] font-mono px-1.5 py-0.5 rounded"
+                                              :class="['high','P0','P1'].includes(task.priority) ? 'bg-rose-950 text-rose-400' : ['medium','P2'].includes(task.priority) ? 'bg-amber-950 text-amber-400' : 'bg-slate-800 text-slate-400'">{{ task.priority }}</span>
+                                        <span v-if="task.type" class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">{{ task.type }}</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
                     </div>
                 </div>
 
+                <!-- TAB: MEETINGS & CEREMONIES (FB-1785754877) -->
+                <div v-if="boardReady && activeTab === 'meetings'" class="space-y-4 md:space-y-6">
+                    <div>
+                        <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
+                            <i class="fa-solid fa-clock text-cyan-400"></i> Meetings & Ceremony Logs
+                        </h2>
+                        <p class="text-[10px] md:text-xs text-slate-400 font-mono">Path: docs/meetings/*.md</p>
+                    </div>
+                    <div class="glass-panel p-4 md:p-6 rounded-xl">
+                        <p class="text-[10px] md:text-xs text-slate-400 mb-4">Automated by ceremonies: micro_sync (1h), sprint_cycle (8h), exec_review (24h), update_check (24h).</p>
+                        <div v-if="meetings.length === 0" class="text-[10px] md:text-xs text-slate-500">No meeting logs found yet.</div>
+                        <ul v-else class="space-y-1">
+                            <li v-for="m in meetings" :key="m.name" class="flex items-center gap-2">
+                                <i class="fa-solid fa-file-lines text-cyan-500/60 text-[10px]"></i>
+                                <a :href="m.path" target="_blank" class="text-[10px] md:text-xs font-mono text-slate-300 hover:text-cyan-400 truncate">{{ m.name }}</a>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+
                 <!-- TAB 2: 15 SUBAGENTS MATRIX (4 TIERS) -->
-                <div v-if="isWorkspaceConnected && activeTab === 'agents'" class="space-y-4 md:space-y-6">
+                <div v-if="boardReady && activeTab === 'agents'" class="space-y-4 md:space-y-6">
                     <div>
                         <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
                             <i class="fa-solid fa-users-gear text-violet-400"></i> 15 Agent Working RAM
@@ -280,9 +309,30 @@
     <script>
         const { createApp, ref, onMounted } = Vue;
 
+        // HTTP-first data loading, with File System Access kept as an enhancement.
+        // Fixes FB-1785745869: the board rendered empty on Android because showDirectoryPicker
+        // is unsupported there; the dashboard now auto-loads board/telemetry over HTTP.
+        const FALLBACK_COLUMNS = [
+            { id: 'TODO', title: 'To Do' },
+            { id: 'IN_PROGRESS', title: 'In Progress' },
+            { id: 'CODE_REVIEW', title: 'Code Review' },
+            { id: 'QA_TESTING', title: 'QA / Staging' },
+            { id: 'DONE', title: 'Done' }
+        ];
+
+        const humanizeState = (s) => String(s || '').split('_')
+            .map(w => w.charAt(0) + w.slice(1).toLowerCase()).join(' ');
+
+        const fsSupported = () => ('showDirectoryPicker' in window);
+
         createApp({
             setup() {
-                const isWorkspaceConnected = ref(false);
+                const isWorkspaceConnected = ref(false); // true only in local (File System API) mode
+                const boardReady = ref(false);           // true once board data is available (HTTP or local)
+                const dataSource = ref('http');          // 'http' | 'local'
+                const loadError = ref('');
+                const statusMsg = ref('');
+                const isLoading = ref(false);
                 const dirHandle = ref(null);
                 const activeTab = ref('kanban');
                 const activeMobileCol = ref('TODO');
@@ -290,21 +340,26 @@
                 const currentStage = ref('DEV_EXECUTION');
                 const activeAgentId = ref('dev_agent');
                 const quotaUsage = ref(45);
+                let pollTimer = null;
 
                 const navItems = [
                     { id: 'kanban', label: 'Agile Task Board', icon: 'fa-solid fa-kanban' },
+                    { id: 'meetings', label: 'Meetings & Ceremonies', icon: 'fa-solid fa-clock' },
                     { id: 'agents', label: '15 Agent Workspaces', icon: 'fa-solid fa-users-gear' }
                 ];
 
-                const kanbanColumns = [
-                    { id: 'TODO', title: 'To Do' },
-                    { id: 'IN_PROGRESS', title: 'In Progress' },
-                    { id: 'CODE_REVIEW', title: 'Code Review' },
-                    { id: 'QA_TESTING', title: 'QA / Staging' },
-                    { id: 'DONE', title: 'Done' }
-                ];
+                const kanbanColumns = ref([]); // populated from board.json columns (16 workflow states)
 
                 const tasks = ref([]);
+
+                const meetings = ref([]); // ceremony/session logs (FB-1785754877)
+                const loadMeetings = async () => {
+                    try {
+                        const r = await fetch('/meetings.json', { cache: 'no-store' });
+                        const d = await r.json();
+                        meetings.value = (d && d.meetings) || [];
+                    } catch (e) { meetings.value = []; }
+                };
 
                 // --- 15 AGENTS, 4 TIERS ---
                 const agentsExecutive = [
@@ -337,22 +392,82 @@
                 const selectNav = (tabId) => {
                     activeTab.value = tabId;
                     mobileMenuOpen.value = false;
+                    if (location.hash !== '#/' + tabId) { try { location.hash = '/' + tabId; } catch (e) {} }
                 };
+
+                // Hash router (FB-1785754877): #/overview|kanban -> kanban, #/meetings -> meetings, #/agents -> agents
+                const routeFromHash = () => {
+                    const h = (location.hash || '').replace(/^#\/?/, '').split('?')[0] || 'overview';
+                    const map = { overview: 'kanban', kanban: 'kanban', meetings: 'meetings', agents: 'agents' };
+                    if (map[h]) activeTab.value = map[h];
+                };
+                window.addEventListener('hashchange', routeFromHash);
+                routeFromHash();
 
                 const isColumnVisible = (colId) => {
                     if (window.innerWidth >= 768) return true; // Show all on desktop
                     return activeMobileCol.value === colId;   // Show active tab on mobile
                 };
 
-                // FILE SYSTEM API
+                // ---- HTTP mode (default; works everywhere incl. Android without File System API) ----
+                const httpFetch = async (url) => {
+                    const res = await fetch(url, { cache: 'no-store' });
+                    if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + url);
+                    return res.json();
+                };
+
+                const applyBoard = (board) => {
+                    tasks.value = Array.isArray(board.tasks) ? board.tasks : [];
+                    if (Array.isArray(board.columns) && board.columns.length) {
+                        kanbanColumns.value = board.columns.map(c => ({ id: c, title: humanizeState(c) }));
+                    } else {
+                        kanbanColumns.value = FALLBACK_COLUMNS;
+                    }
+                    if (kanbanColumns.value.length && !kanbanColumns.value.some(c => c.id === activeMobileCol.value)) {
+                        activeMobileCol.value = kanbanColumns.value[0].id;
+                    }
+                    if (board.sprint && board.sprint.goal) {
+                        currentStage.value = 'Sprint ' + (board.sprint.id || '') + ' — ' + board.sprint.goal;
+                    }
+                };
+
+                const loadBoardFromHTTP = async () => {
+                    const board = await httpFetch('/board.json');
+                    applyBoard(board);
+                };
+
+                const loadTelemetryFromHTTP = async () => {
+                    try {
+                        const t = await httpFetch('/telemetry.json');
+                        const q = (t && typeof t.quota_utilization === 'number')
+                            ? t.quota_utilization
+                            : (t && t.current && typeof t.current.quota_utilization === 'number')
+                                ? t.current.quota_utilization : null;
+                        if (typeof q === 'number') {
+                            quotaUsage.value = Math.max(0, Math.min(100, Math.round(q * 100)));
+                        }
+                    } catch (e) { /* telemetry is optional */ }
+                };
+
+                // ---- FILE SYSTEM API (enhancement, preferred on desktop) ----
                 const connectWorkspace = async () => {
+                    if (!fsSupported()) {
+                        statusMsg.value = 'Folder access (File System API) is not supported on this browser — staying in HTTP server mode.';
+                        return;
+                    }
                     try {
                         dirHandle.value = await window.showDirectoryPicker({ mode: 'readwrite' });
                         isWorkspaceConnected.value = true;
+                        dataSource.value = 'local';
+                        loadError.value = '';
+                        stopPolling();
                         await loadBoardData();
-                        startLocalPolling();
+                        await loadTelemetryLocal();
+                        startPolling();
                     } catch (err) {
+                        if (err && err.name === 'AbortError') return; // user cancelled — keep current mode
                         console.error("Directory access declined:", err);
+                        statusMsg.value = 'Directory access declined — staying in HTTP server mode.';
                     }
                 };
 
@@ -383,36 +498,103 @@
                 const loadBoardData = async () => {
                     const text = await readTextFile('.agile_system/board.json');
                     if (text) {
-                        const parsed = JSON.parse(text);
-                        tasks.value = parsed.tasks || [];
+                        try {
+                            applyBoard(JSON.parse(text));
+                            boardReady.value = true;
+                        } catch (e) { console.error('bad board.json', e); }
                     }
                 };
 
-                const startLocalPolling = () => {
-                    setInterval(async () => {
-                        if (isWorkspaceConnected.value) await loadBoardData();
-                    }, 2000);
+                const loadTelemetryLocal = async () => {
+                    const text = await readTextFile('.agile_system/telemetry.json');
+                    if (text) {
+                        try {
+                            const t = JSON.parse(text);
+                            const q = (t && typeof t.quota_utilization === 'number') ? t.quota_utilization
+                                : (t && t.current && typeof t.current.quota_utilization === 'number') ? t.current.quota_utilization : null;
+                            if (typeof q === 'number') quotaUsage.value = Math.max(0, Math.min(100, Math.round(q * 100)));
+                        } catch (e) { /* optional */ }
+                    }
                 };
 
-                const getTasksByStatus = (status) => tasks.value.filter(t => t.status === status);
+                const startPolling = () => {
+                    stopPolling();
+                    pollTimer = setInterval(async () => {
+                        try {
+                            if (dataSource.value === 'local') {
+                                if (isWorkspaceConnected.value) await loadBoardData();
+                            } else {
+                                await loadBoardFromHTTP();
+                            }
+                        } catch (e) { /* transient network errors are fine */ }
+                    }, 3000);
+                };
 
-                // RAM MODAL
+                const stopPolling = () => {
+                    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+                };
+
+                const getTasksByStatus = (status) => tasks.value.filter(t => (t.column || t.state || t.status) === status);
+
+                const sourceLabel = () => dataSource.value === 'local'
+                    ? 'Local Folder (File System API)'
+                    : 'HTTP Server (.agile_system/)';
+
+                // RAM MODAL (HTTP read-only; local folder for write)
                 const ramModal = ref({ open: false, agentId: '', content: '' });
                 const inspectAgentRAM = async (agentId) => {
-                    const path = `.agile_system/agent_workspaces/${agentId}/context.md`;
-                    const content = await readTextFile(path) || `# ACTIVE AGENT RAM: ${agentId}\nStatus: IDLE`;
-                    ramModal.value = { open: true, agentId, content };
+                    let content = null;
+                    if (dataSource.value === 'local') {
+                        content = await readTextFile(`.agile_system/agent_workspaces/${agentId}/context.md`);
+                    } else {
+                        try {
+                            const res = await fetch(`/.agile_system/agent_workspaces/${agentId}/context.md`);
+                            if (res.ok) content = await res.text();
+                        } catch (e) { /* fall through to placeholder */ }
+                    }
+                    ramModal.value = { open: true, agentId, content: content || `# ACTIVE AGENT RAM: ${agentId}\nStatus: IDLE` };
                 };
 
                 const saveAgentRAM = async () => {
+                    if (dataSource.value !== 'local') {
+                        statusMsg.value = 'Read-only in HTTP server mode — click Connect Folder to edit RAM from the browser.';
+                        return;
+                    }
                     const path = `.agile_system/agent_workspaces/${ramModal.value.agentId}/context.md`;
                     await writeTextFile(path, ramModal.value.content);
                     ramModal.value.open = false;
                 };
 
+                const bannerText = () => {
+                    if (loadError.value) return loadError.value;
+                    if (!fsSupported()) return 'This browser has no Folder Access API — the board auto-loads from the Control Tower server (HTTP).';
+                    return 'Connect your local project folder for read/write access, or keep the live HTTP server view.';
+                };
+
+                // ---- INIT: auto-load over HTTP (no user click required) ----
+                onMounted(async () => {
+                    try {
+                        isLoading.value = true;
+                        await loadBoardFromHTTP();
+                        await loadTelemetryFromHTTP();
+                        await loadMeetings();
+                        boardReady.value = true;
+                        dataSource.value = 'http';
+                        startPolling();
+                    } catch (e) {
+                        console.error('HTTP board load failed:', e);
+                        loadError.value = 'Could not load board over HTTP — start the Control Tower server (serve-dashboard.sh) or connect a local folder.';
+                        kanbanColumns.value = FALLBACK_COLUMNS;
+                    } finally {
+                        isLoading.value = false;
+                    }
+                });
+
                 return {
-                    isWorkspaceConnected, connectWorkspace, activeTab, activeMobileCol, mobileMenuOpen,
-                    selectNav, isColumnVisible, navItems, kanbanColumns, tasks,
+                    isWorkspaceConnected, connectWorkspace, boardReady, dataSource, loadError,
+                    statusMsg, isLoading, fsSupported, sourceLabel, bannerText,
+                    activeTab, activeMobileCol, mobileMenuOpen,
+                    selectNav, isColumnVisible, navItems, kanbanColumns, tasks, meetings, loadMeetings,
                     agentsExecutive, agentsRnD, agentsProduct, agentsDelivery,
                     currentStage, activeAgentId, quotaUsage, getTasksByStatus,
                     ramModal, inspectAgentRAM, saveAgentRAM
