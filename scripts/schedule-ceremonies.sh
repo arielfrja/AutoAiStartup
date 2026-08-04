@@ -38,7 +38,7 @@ schedule() {
 #!/data/data/com.termux/files/usr/bin/bash
 bash "$CEREMONY" "$PROJECT" start "$name"
 if command -v timeout >/dev/null 2>&1; then
-  timeout 90 bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
+  timeout 600 bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
 else
   bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
 fi

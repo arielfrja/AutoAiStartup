@@ -18,6 +18,7 @@ if [ "${OPENCODE_DRY_RUN:-0}" = "1" ]; then OPENCODE="echo [DRY]"; fi
 MAX_TOTAL_TURNS="${CEREMONY_MAX_TURNS:-30}"
 MAX_PER_AGENT="${CEREMONY_MAX_PER_AGENT:-3}"
 MAX_LEADER_ROUNDS="${CEREMONY_MAX_LEADER_ROUNDS:-4}"
+AGENT_TIMEOUT="${CEREMONY_AGENT_TIMEOUT:-420}"  # per-agent CLI timeout (s); model startup ~50s + real work 3-5min
 
 # ---- leader mapping by ceremony (must match ceremony.sh) ---------
 LEADER="sm-agent"
@@ -107,7 +108,7 @@ invoke_agent() { # agent prompt -> prints reply text
     return 0
   fi
   local out
-  out="$(timeout 90 $OPENCODE run --agent "$agent" --format json "$prompt" 2>/dev/null)"
+  out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run --agent "$agent" --format json "$prompt" 2>/dev/null)"
   echo "$out" | python3 - <<'PY'
 import sys,json
 try:
