@@ -289,23 +289,29 @@ When a subagent is launched, the system runner dynamically constructs its prompt
 
 File system boundaries are enforced at the system runner level using file permissions and workspace path isolation.
 
-| Role / Subagent | strategy/ | market/ | feedback/ | research/ | experiments/ | product/ | ux/ | architecture/ | src/ | tests/ | infra/ | .agile_system/ |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **CEO** | **Read/Write** | Read Only | Read Only | Read Only | No Access | Read Only | Read Only | Read Only | No Access | No Access | No Access | Read/OKRs Write |
-| **CPO** | Read Only | Read Only | Read Only | Read Only | No Access | **Read/Write** | Read Only | Read Only | No Access | No Access | No Access | Read Only |
-| **CMO** | Read Only | **Read/Write** | Read Only | No Access | No Access | Read Only | Read Only | No Access | No Access | No Access | No Access | Read Only |
-| **CSO** | **Read/Write** | Read Only | Read Only | No Access | No Access | Read Only | No Access | No Access | No Access | No Access | No Access | Read Only |
-| **CS** | Read Only | Read Only | **Read/Write** | No Access | No Access | Read Only | Read Only | No Access | No Access | No Access | No Access | Read Only |
-| **VP R&D** | Read Only | No Access | No Access | **Read/Write** | Read/Approve | Read Only | No Access | Read Only | Read Only | Read Only | No Access | Read Only |
-| **Research Sci.**| No Access | No Access | No Access | **Read/Write** | **Read/Write** | No Access | No Access | Read Only | Read Only | No Access | No Access | Read Only |
-| **ML Engineer** | No Access | No Access | No Access | **Read/Write** | **Read/Write** | No Access | No Access | Read Only | Read Only | No Access | No Access | Read Only |
-| **PO** | Read Only | Read Only | Read Only | Read Only | No Access | **Read/Write** | Read Only | Read Only | No Access | No Access | No Access | Task Write |
-| **UX** | No Access | Read Only | Read Only | No Access | No Access | Read Only | **Read/Write** | No Access | Read Only | No Access | No Access | Read Only |
-| **Tech Lead** | Read Only | No Access | No Access | Read Only | Read Only | Read Only | Read Only | **Read/Write** | Read/Write | Read Only | Read Only | Read Only |
-| **Developer** | No Access | No Access | No Access | Read Only | Read Only | Read Only | Read Only | Read Only | **Read/Write** | Write (Unit)| No Access | Task Status Write |
-| **QA Engineer** | No Access | No Access | Read Only | No Access | No Access | Read Only | Read Only | Read Only | Read Only | **Write (E2E)**| No Access | Task Status Write |
-| **DevOps SRE** | No Access | No Access | No Access | No Access | No Access | No Access | No Access | Read Only | Read Only | Read Only | **Read/Write**| Read Only |
-| **Scrum Master**| Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | **Read/Write** |
+| Role / Subagent | strategy/ | market/ | feedback/inbox/ (tickets) | feedback/insights/ (aggregates) | research/ | experiments/ | product/ | ux/ | architecture/ | src/ | tests/ | infra/ | .agile_system/ |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **CEO** | **Read/Write** | Read Only | Write Only | Read Only | Read Only | No Access | Read Only | Read Only | Read Only | No Access | No Access | No Access | Read/OKRs Write |
+| **CPO** | Read Only | Read Only | Write Only | Read Only | Read Only | No Access | **Read/Write** | Read Only | Read Only | No Access | No Access | No Access | Read Only |
+| **CMO** | Read Only | **Read/Write** | Write Only | Read Only | No Access | No Access | Read Only | Read Only | No Access | No Access | No Access | No Access | Read Only |
+| **CSO** | **Read/Write** | Read Only | Write Only | Read Only | No Access | No Access | Read Only | No Access | No Access | No Access | No Access | No Access | Read Only |
+| **CS** | Read Only | Read Only | **Read/Write** | **Read/Write** | No Access | No Access | Read Only | Read Only | No Access | No Access | No Access | No Access | Read Only |
+| **VP R&D** | Read Only | No Access | Write Only | No Access | **Read/Write** | Read/Approve | Read Only | No Access | Read Only | Read Only | Read Only | No Access | Read Only |
+| **Research Sci.**| No Access | No Access | Write Only | No Access | **Read/Write** | **Read/Write** | No Access | No Access | Read Only | Read Only | No Access | No Access | Read Only |
+| **ML Engineer** | No Access | No Access | Write Only | No Access | **Read/Write** | **Read/Write** | No Access | No Access | Read Only | Read Only | No Access | No Access | Read Only |
+| **PO** | Read Only | Read Only | Write Only | Read Only | Read Only | No Access | **Read/Write** | Read Only | Read Only | No Access | No Access | No Access | Task Write |
+| **UX** | No Access | Read Only | Write Only | No Access | No Access | No Access | Read Only | **Read/Write** | No Access | Read Only | No Access | No Access | Read Only |
+| **Tech Lead** | Read Only | No Access | Write Only | No Access | Read Only | Read Only | Read Only | Read Only | **Read/Write** | Read/Write | Read Only | Read Only | Read Only |
+| **Developer** | No Access | No Access | Write Only | No Access | Read Only | Read Only | Read Only | Read Only | Read Only | **Read/Write** | Write (Unit)| No Access | Task Status Write |
+| **QA Engineer** | No Access | No Access | Write Only | No Access | No Access | No Access | Read Only | Read Only | Read Only | Read Only | **Write (E2E)**| No Access | Task Status Write |
+| **DevOps SRE** | No Access | No Access | Write Only | No Access | No Access | No Access | No Access | Read Only | Read Only | Read Only | **Read/Write**| Read Only |
+| **Scrum Master**| Read Only | Read Only | Write Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | Read Only | **Read/Write** |
+
+*Feedback tickets permission: every agent may **write** a ticket to `docs/feedback/inbox/` (open
+write for all 15 roles), but only the **CS agent** may **read**/triage the tickets folder — raw
+tickets are not readable by other roles. Aggregates (`docs/feedback/insights.md`,
+`docs/feedback/churn_analysis.md`) are readable by executives (CEO/CPO/CMO/CSO/CS) for decision
+support. "Write Only" = may append a ticket, no read access to the folder.*
 
 *Workspace Isolation Rule: Each subagent holds Exclusive Read/Write access to its own personal directory (`.agile_system/agent_workspaces/<self>/`) and No Access to peer scratchpads.*
 
@@ -720,3 +726,121 @@ To deploy this multi-agent startup enterprise within tool runners like OpenCode,
 2. **Context Assembly Engine:** Configure the system runner to dynamically assemble and inject strictly the 5 Delta Context Files matching the target subagent's operational domain prior to every invocation.
 3. **Quota Monitor Hook:** Connect API usage tracking to execute the Safe Snapshot protocol automatically upon hitting the 95% quota threshold.
 4. **State Machine Loop:** Execute an interval loop for hourly Micro-Syncs and advance tasks through `workflows.json` as subagent skills signal stage completion in `.agile_system/board.json`.
+
+## 10. Customer Feedback Intake
+
+Feedback from customers (bugs, reviews, feature requests, support, praise) enters the enterprise
+through a single ingestion path so nothing is lost and every class of feedback reaches the right
+owner.
+
+### 10.1 Entry point
+
+```bash
+bash scripts/feedback-ingest.sh <project_root> <type> "<title>" ["<details>"]
+# type: bug | review | feature | support | praise
+```
+
+### 10.2 Write-side pipeline (`feedback-ingest.sh`)
+
+1. **Inbox entry** — `docs/feedback/inbox/<ts>_<type>_<slug>.md` with unique `FB-<epoch>` ID,
+   type, title, source, received timestamp, status `OPEN`.
+2. **Aggregation** — appends a dated line to `docs/feedback/insights.md`.
+3. **Bug → board** — `type=bug` creates a task on `.agile_system/board.json`
+   (`state: DEV_EXECUTION`, `assignee: dev-agent`, `priority: high`) so the bug enters the normal
+   delivery pipeline (embedded self-critique → Tech Lead review → QA → PO).
+4. **Telemetry** — increments `current.feedback_received` in `.agile_system/telemetry.json`.
+5. **Notification** — `termux-notification` for operator visibility.
+
+### 10.3 Read-side triage (CS agent, skill `feedback_skills.md`)
+
+- Classify: `bug` → board task; `feature` → CPO roadmap backlog; `review`/`praise` → marketing;
+  `support` → direct answer/route; negative `review` → `docs/feedback/churn_analysis.md`.
+- Deduplicate against `insights.md`; update inbox entries `OPEN → TRIAGED → CLOSED`.
+- Recurring pain points trigger `CHURN_SPIKE_ALERT` → CEO OKR review (telemetry
+  `feedback_received`, `retention_rate`).
+
+### 10.4 Skill + command
+
+- Skill: `.agile_system/skills/feedback_skills.md` (template: `templates/skills/feedback_skills.md`).
+- Command: `commands/startup-feedback.md` (`/startup-feedback`, agent: `cs-agent`).
+- Manifest trigger: `FEEDBACK_RECEIVED` (cs-agent).
+
+### 10.5 Permissions (open-write tickets, read-restricted folder)
+
+- **`docs/feedback/inbox/` (tickets): open WRITE to all 15 agents** — any agent may append a
+  feedback ticket (bug/review/feature/support/praise) at any time. **READ is restricted to the CS
+  agent**, who triages and classifies; other roles have no read access to raw tickets (see §5).
+- **`docs/feedback/insights.md` + `churn_analysis.md` (aggregates):** readable by executives
+  (CEO/CPO/CMO/CSO/CS) for decision support; not exposed to delivery roles.
+- The ingest script is a normal project tool — invocation is not a permission boundary. Access is
+  enforced at the system-runner level per the §5 matrix (Write Only ≠ Read).
+
+## 11. Update Check & Sync Cycle
+
+Projects must always run the current agents/skills/commands. The update cycle detects the upstream
+installed CLI config and propagates updated plugin files into the project — automatically on
+resume, on a daily cadence, or on demand.
+
+### 11.1 Entry point
+
+```bash
+bash scripts/check-updates.sh <project_root> [--check|--apply]   # default --check
+```
+
+### 11.2 Upstream detection (priority order)
+
+1. `$AUTOAI_ROOT` (explicit override)
+2. `~/.config/opencode` (opencode install — `install.sh --target opencode`)
+3. `~/.auto-ai-startup` (generic install)
+4. `<project>/.claude` or `~/.claude` (Claude Code install)
+
+### 11.3 Sync scope (whitelist, never blanket-copy)
+
+| Category | Source (upstream) | Destination (project) | Name mapping |
+|---|---|---|---|
+| agents | `agents/<id>-agent.md` | `.agile_system/agents/<id>_agent.md` | hyphen → underscore |
+| skills | `skills/<name>.md` | `.agile_system/skills/<name>.md` | same |
+| commands | `commands/<name>.md` | `commands/<name>.md` | same |
+| scripts | `scripts/<name>.sh|.js` | `scripts/<name>` | same |
+| templates | `templates/<name>.json|manifest.md` | `templates/<name>` | same |
+| dashboard | `dashboard/index.html` | `dashboard/index.html` | same |
+
+Only the canonical AutoAiStartup file set is considered (known agent/skill/command/script/template
+names — unknown files are ignored). `cmp` detects real content differences (resolves symlinks
+created by `install.sh`).
+
+### 11.4 Safety guarantees
+
+- **Never touches project state:** `.agile_system/*.json` (board, okrs, workflows, telemetry,
+  schedule, ceremony_state, system_snapshot), `agent_workspaces/`, `docs/`, `experiments/`,
+  `src/`, `tests/`.
+- `--check` reports (`MISSING`/`DIFFERS`/identical) and changes nothing; `--apply` installs/updates.
+- Exit 0 in all sync outcomes (missing upstream is not an error).
+
+### 11.5 Cadence & integration points
+
+- **Resume hook:** step 0 of `/startup-resume` — update check runs before agents re-hydrate.
+- **Daily cadence:** `update_check` in `.agile_system/schedule.json` (24h, `ceo-agent`), driven by
+  Termux job 3004 → `.agile_system/ceremonies/update_check.sh` → `check-updates.sh --apply`.
+- **On demand:** `/startup-update` command (agent: `ceo-agent`).
+- Manifest trigger: `UPDATE_AVAILABLE` (ceo-agent).
+
+### 11.6 GitHub release-triggered updates (master/releases)
+
+The canonical source is the GitHub repository (`AUTOAI_REPO=owner/repo`, or derived from
+`git remote origin`). New upstream agent/skill/command/script/template changes are shipped as a
+**tagged release on master/main**, and a `VERSION` marker in the repo root records the current
+release. `scripts/check-updates.sh` performs:
+
+1. **Release detection (`--check`):** queries `gh api repos/<repo>/releases/latest`
+   (fallback: `api.github.com` via curl). If the latest tag (stripped of a leading `v`) is
+   **newer** than the project's `VERSION`, a release update is available. A missing repo, a
+   404 (no releases yet), or an offline network is **SKIPPED** gracefully (exit 0, nothing
+   changed) — no release is applied.
+2. **Apply (`--apply`):** downloads `<repo>/archive/refs/tags/<tag>.tar.gz`, syncs only the
+   whitelisted files from the tarball into the project (never wholesale `docs/`, `state JSON`,
+   `agent_workspaces/`, or `experiments/`), and bumps `VERSION` to the applied tag.
+3. **Guarantees:** applies the same state-safe whitelist as §11.3; `--apply` never touches local
+   state or writes outside `scripts/`, `commands/`, `.agile_system/`, `templates/`.
+
+Crash/network safety: any download/extract failure leaves local files untouched and exits 0.

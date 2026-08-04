@@ -32,6 +32,12 @@ When halted, the request is written to `docs/strategy/user_intervention_needed.m
 ## Canonical Source
 The agents, commands, scripts, dashboard, and skills in this repo are the **source of truth**. Use `./install.sh` to sync them into your CLI agent's directory (opencode, Claude Code, Codex, Aider, Copilot CLI, Antigravity, or any compatible agent). See `README.md` for usage.
 
+## Customer Feedback Intake
+Customers reach the company via `scripts/feedback-ingest.sh` (or `/startup-feedback`): bugs enter the delivery pipeline as board tasks (dev-agent), feature requests go to the CPO roadmap, and every item is logged to `docs/feedback/inbox/` and aggregated in `docs/feedback/insights.md`. Tickets are **open-write for all 15 agents but read-restricted to the CS agent** (per `specs.md` §5/§10). See `specs.md` §10 and `.agile_system/skills/feedback_skills.md`.
+
+## Update Check & Sync Cycle
+`scripts/check-updates.sh` (or `/startup-update`) propagates updated agents/skills/commands/scripts/templates from the installed CLI config (upstream priority: `$AUTOAI_ROOT` → `~/.config/opencode` → `~/.auto-ai-startup` → `<project>/.claude` → `~/.claude`) into this project. It runs as step 0 of `/startup-resume`, daily via the `update_check` cadence (Termux job 3004), and also applies changes when the GitHub repo (`github.com/<owner>/<repo>`, from `git remote` or `AUTOAI_REPO`) ships a new **release** on master/main (VERSION marker; see `specs.md` §11). It never touches state JSON, `agent_workspaces/`, `docs/`, or `experiments/`. See `specs.md` §11.
+
 ## When Editing This Repo
 - Update `specs.md` first when the architecture changes; agents/commands/templates must follow the spec.
 - Keep templates in `templates/` minimal — `/startup-init` copies them into a user's project and the user fills them in.

@@ -1,6 +1,6 @@
 ---
 description: Bootstrap the Startup Enterprise Orchestration system (24/7 autonomous AI company) in the current project. Creates .agile_system/ (board, okrs, workflows, schedule, snapshot, archive, manifest, ceremonies), full docs/ tree (strategy, market, feedback, research, product, ux, architecture, meetings), experiments/ R&D sandbox, src/, tests/, infra/. 15 corporate roles with embedded self-critique + higher-rank review.
-agent: sm-agent
+agent: ceo-agent
 ---
 
 # Startup Enterprise System Initialization
@@ -179,14 +179,14 @@ Copy the canonical `${PLUGIN_ROOT}/dashboard/index.html` verbatim into `dashboar
 - 5-File Context Delta Inspector (exposes all three domain payloads: delivery / research / executive)
 - Zero backend via W3C File System Access API — the founder picks the repo root; the dashboard reads/writes `.agile_system/` and `docs/` every 2s.
 
-**Serve it:** `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/startup-dashboard`) starts a zero-dependency Node static server at `http://localhost:8080/dashboard`.
+**Serve it:** `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/serve-control-tower`) starts a zero-dependency Node static server at `http://localhost:8080/dashboard`.
 
 ## Resume After Interruption
 
 If the pipeline was stopped (host restart, crash, manual pause), run:
 
 ```bash
-/startup-resume
+/resume-enterprise
 ```
 
 This reads `.agile_system/system_snapshot.json` (if present) and each agent's `.agile_system/agent_workspaces/<id>/context.md`, unlocks the board, re-hydrates every agent's last checkpoint, and continues execution from the exact saved state. See `specs.md` §6.3 for the full recovery algorithm.
@@ -194,7 +194,7 @@ This reads `.agile_system/system_snapshot.json` (if present) and each agent's `.
 ## Post-creation
 
 1. Run `bash ${PLUGIN_ROOT}/scripts/schedule-ceremonies.sh "$(pwd)"` to register the micro_sync (1h), sprint_cycle (8h), and exec_review (24h) Termux scheduled jobs (the optional `research_spike_review` cadence runs in-band with exec_review in the runner; no separate Termux job needed unless the user wants one). Ceremony events arrive via `.agile_system/ceremonies/*.sh` wrappers; SM orchestrates the pause/resume protocol (agents checkpoint to `.agile_system/agent_workspaces/<id>/context.md` before yielding).
-2. Serve the Startup Dashboard with `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/startup-dashboard`) — it opens `http://localhost:8080/dashboard`, where the founder connects the repo folder via the File System Access API.
+2. Serve the Control Tower with `bash ${PLUGIN_ROOT}/scripts/serve-dashboard.sh` (or `/serve-control-tower`) — it opens `http://localhost:8080/dashboard`, where the founder connects the repo folder via the File System Access API.
 3. Place `AGENTS.md` at the project root so the host CLI agent picks up the conventions. (Copy `${PLUGIN_ROOT}/AGENTS.md` and customize; the shipped copy already points at `specs.md` for the authoritative matrix.)
 4. Report the complete structure and explain the enterprise workflow (Phases 0 to 7):
 
@@ -228,5 +228,5 @@ PHASE 7: PRODUCTION RELEASE & RETROSPECTIVE -> DevOps (prod) -> CMO (GTM) -> CS 
 **Try it:**
 1. `@ceo-agent "define our Q3 vision and OKRs"` — start the strategic cycle
 2. `@chief-scientist-agent "run a feasibility spike on real-time AI document summarization"` — exercise the R&D Arm
-3. `@sm-agent "run the enterprise pipeline"` — orchestrate the full 24/7 delivery cycle
+3. `@ceo-agent "run the enterprise pipeline"` — orchestrate the full 24/7 delivery cycle
 4. Check `.agile_system/board.json`, `.agile_system/okrs.json`, `.agile_system/workflows.json`, `.agile_system/schedule.json`, `docs/research/spikes/`, `experiments/evaluations/` for state

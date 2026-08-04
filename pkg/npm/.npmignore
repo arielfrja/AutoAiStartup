@@ -1,0 +1,47 @@
+# .npmignore draft — auto-ai-startup tarball hygiene.
+# NOTE: `files` whitelist in package.json already enforces most of this;
+# this file is belt-and-suspenders for anything not in the whitelist.
+# To activate: copy this file to the repo root before `npm publish`
+# (npm reads .npmignore from the package root, not pkg/npm/).
+
+# Version control / CI — never ship
+.git/
+.gitignore
+.github/
+.gitlab/
+.opencode/
+.pytest_cache/
+.coverage
+
+# Tests — never ship
+tests/
+__tests__/
+*.test.js
+*.spec.js
+
+# Local runtime / dev artifacts
+node_modules/
+dist/
+build/
+coverage/
+*.log
+*.tmp
+*.swp
+.DS_Store
+.env
+.env.*
+__pycache__/
+*.pyc
+.venv/
+
+# Workspace state — never ship (per-install generated, not plugin content)
+.agile_system/
+agent_workspaces/
+experiments/
+docs/
+infra/
+pkg/
+
+# Keep (must ship — do NOT ignore)
+# install.sh, commands/, scripts/, agents/, dashboard/, skills/, templates/,
+# specs.md, AGENTS.md, README.md, VERSION, LICENSE

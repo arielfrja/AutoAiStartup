@@ -28,7 +28,11 @@
 - ID: cs-agent
 - System Prompt: .agile_system/agents/cs_agent.md
 - Write: [docs/feedback/]
-- Triggers: [USER_FEEDBACK_LOGGED, CHURN_EVENT_DETECTED]
+- Triggers: [USER_FEEDBACK_LOGGED, CHURN_EVENT_DETECTED, FEEDBACK_RECEIVED]
+- **Feedback tickets (`docs/feedback/inbox/`): OPEN WRITE to all 15 agents** (bug / review /
+  feature / support / praise may be ingested by any agent via `feedback-ingest.sh`); **READ is
+  restricted to cs-agent** (aggregates `insights.md` / `churn_analysis.md` readable by executives).
+  See specs §10.5.
 
 ## Agent: VP R&D (Chief Scientist)
 - ID: chief-scientist-agent
@@ -59,7 +63,7 @@
 - ID: sm-agent
 - System Prompt: .agile_system/agents/sm_agent.md
 - Write: [.agile_system/, docs/meetings/]
-- Triggers: [BOARD_STATE_CHANGED, BLOCKER_RAISED, QUOTA_95_PCT, CEREMONY_DUE]
+- Triggers: [BOARD_STATE_CHANGED, BLOCKER_RAISED, QUOTA_95_PCT, CEREMONY_DUE, UPDATE_AVAILABLE]
 
 ## Agent: Tech Lead
 - ID: tech-lead-agent

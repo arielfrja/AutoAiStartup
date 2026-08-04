@@ -1,6 +1,6 @@
 ---
 description: Start the Startup Dashboard (serves ./dashboard/ from the current project on localhost:8080) and open it in the browser.
-agent: sm-agent
+agent: ceo-agent
 ---
 
 # Startup Dashboard
