@@ -1,6 +1,6 @@
 {
   "name": "auto-ai-startup",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Autonomous AI startup company plugin: 15 corporate subagents with embedded self-critique and higher-rank review, 24/7 operation, zero-loss memory, R&D spike sandbox.",
   "license": "MIT",
   "author": "arielfrja <arielfrja@gmail.com>",
