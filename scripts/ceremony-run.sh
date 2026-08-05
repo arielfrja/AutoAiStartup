@@ -26,11 +26,17 @@ case ":${LD_PRELOAD:-}:" in
   *:/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so:*) ;;
   *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so" ;;
 esac
+# ROOT CAUSE #8: stripped scheduler env has NO TMPDIR -> bun/opencode defaults to
+# /tmp -> "EACCES: permission denied, mkdir '/tmp/opencode'" (Android blocks /tmp)
+# -> opencode crashes instantly -> empty reply -> "(no reply)". Point TMPDIR at a
+# writable Termux path (same one my interactive env uses) BEFORE invoking opencode.
+export TMPDIR="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+export TMP="${TMPDIR}"
 if [ "${OPENCODE_DRY_RUN:-0}" = "1" ]; then OPENCODE="echo [DRY]"; fi
 MAX_TOTAL_TURNS="${CEREMONY_MAX_TURNS:-30}"
 MAX_PER_AGENT="${CEREMONY_MAX_PER_AGENT:-3}"
 MAX_LEADER_ROUNDS="${CEREMONY_MAX_LEADER_ROUNDS:-4}"
-AGENT_TIMEOUT="${CEREMONY_AGENT_TIMEOUT:-420}"  # per-agent CLI timeout (s); model startup ~50s + real work 3-5min
+AGENT_TIMEOUT="${CEREMONY_AGENT_TIMEOUT:-120}"  # per-agent CLI timeout (s); 120s = model startup ~50s + reply, keeps retries inside wrapper budget. 420s previously let ONE attempt eat the entire wrapper timeout -> runner killed -> "(no reply)"
 # Force a working model (default opencode/deepseek-v4-flash-free) and skip broken
 # MCP servers (--pure). Default google/gemini-3.5-flash hit free-tier quota -> agents
 # retry forever -> empty reply -> "(no reply)". Override with CEREMONY_MODEL if needed.
@@ -124,14 +130,16 @@ invoke_agent() { # agent prompt -> prints reply text
     echo "[dry-run:$agent] Acknowledged. Done: reviewed shared context. Doing: aligned with ceremony plan. Blocked: none."
     return 0
   fi
+  # Log stderr so provider/network errors (e.g. socket closed) are visible instead of hidden.
+  local errlog="${CEREMONY_ERRLOG:-$PROJECT/.agile_system/ceremony-run.err}"
   local out="" attempt=0
   while [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ]; do
     attempt=$((attempt+1))
-    out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>/dev/null)"  # --auto: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply
+    out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"  # --auto: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply
     case "$out" in
       *'"type":"error"'*|"") 
-        echo "[ceremony-run] $agent attempt $attempt yielded no text (provider busy/timeout) — retrying in 20s" >&2
-        [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep 20
+        echo "[ceremony-run] $agent attempt $attempt yielded no text (provider busy/network timeout) — retrying in 15s" >&2
+        [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep 15
         ;;
       *) break ;;
     esac
@@ -295,6 +303,25 @@ if s.get("summary"): b["summary"]=s["summary"]
 if isinstance(s.get("actions"),list): b["actions"]=s["actions"]
 b["meeting_state"]="CLOSED"; b["closed_at"]=closed
 json.dump(b,open(p,"w"),indent=2)
+PY
+# ALSO persist the ceremony outcome to the LIVE operating board. Agents read
+# .agile_system/board.json as their shared source, so without this the meeting's
+# actions stay trapped in the immutable snapshot and never reach downstream
+# agents or the dashboard/PO. Keys are prefixed last_meeting_* to avoid clobbering
+# the task board. (The snapshot in .agile_system/meetings/ stays the audit copy.)
+python3 - "$PROJECT/.agile_system/board.json" "$BOARD" <<'PY'
+import json,sys
+live,snap=sys.argv[1:3]
+try: l=json.load(open(live))
+except Exception: l={"tasks":[]}
+try: s=json.load(open(snap))
+except Exception: s={}
+if s.get("summary"): l["last_meeting_summary"]=s["summary"]
+if isinstance(s.get("actions"),list) and s["actions"]: l["last_meeting_actions"]=s["actions"]
+if s.get("closed_at"): l["last_meeting_closed_at"]=s["closed_at"]
+l["last_meeting"]=snap.split("/")[-1].replace("_board.json","")
+json.dump(l,open(live,"w"),indent=2)
+print("[ceremony-run] live board updated: last_meeting_actions=%d" % len(s.get("actions") or []))
 PY
 ctx_append "$LEADER" "**[ceremony closed]** Summary: ${CLOSE}"
 

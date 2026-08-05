@@ -8,11 +8,14 @@ TARGET=""
 UNINSTALL=0
 LINK=1
 DRY_RUN=0
+SCOPE="workspace"   # DEFAULT: project-local (workspace). --global opts into machine-wide install.
 
 usage() {
   cat <<EOF
 Usage: install.sh [options]
   --target <id>      Agent CLI target: opencode|claude-code|codex|aider|copilot-cli|antigravity|generic
+  --scope <scope>    workspace (default, project-local .opencode/ or .claude/) | global (machine-wide)
+  --global           Shorthand for --scope global (enables the 15 agents in EVERY project)
   --copy             Copy files instead of symlinking (default uses symlinks)
   --uninstall        Remove AutoAiStartup files from the target
   --dry-run         Show the planned actions without modifying anything
@@ -23,6 +26,8 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --target) TARGET="$2"; shift 2;;
+    --scope) SCOPE="$2"; shift 2;;
+    --global) SCOPE=global; shift;;
     --copy) LINK=0; shift;;
     --uninstall) UNINSTALL=1; shift;;
     --dry-run) DRY_RUN=1; shift;;
