@@ -111,9 +111,10 @@ At `RETROSPECTIVE_AND_OKR_REVIEW` state (end of cycle):
 ## Orchestration Flow (reads workflows.json)
 
 ```
-State → on_enter_trigger_agent → SM invokes agent → agent completes → updates board → next state
+State → on_enter_trigger_agent → SM delegates task to agent (with context + return_to) → agent completes → updates board → agent delegates result BACK to SM → SM converges → PO sign-off → CEO → next state
                               ↘ if *_CRITIC_LOOP: critic evaluates → PASS or GAP loop
 ```
+Return rule (specs.md §1.2, skill: trigger_protocol): every triggered agent MUST delegate its result back to the original caller (SM for delivery tasks). SM is the delivery collector; all pipelines converge SM → PO → CEO. Never accept a bare "done" with no artifacts/evidence — bounce it back.
 
 ## Meeting Orchestration (termux-job-scheduler triggers)
 

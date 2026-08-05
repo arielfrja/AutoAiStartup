@@ -40,6 +40,20 @@ Subagents do not communicate via raw, unstructured conversational chat loops. In
 * **Level 2 Memory (System State Engine):** Located at `.agile_system/board.json`, `okrs.json`, `telemetry.json`, and `docs/meetings/`. Contains real-time task statuses, KPI progress, velocity metrics, and meeting logs.
 * **Level 3 Memory (Global Immutable Source of Truth - SOT):** Located at `docs/strategy/user_intent_raw.md`. Contains unalterable human founder instructions and core business mandates.
 
+### 1.2 Trigger/Delegate Protocol — "Trigger = Delegate; Return to Caller; Converge on CEO/PO/SM"
+
+Triggering an agent is NEVER a bare mention. A trigger is a **delegated task** carrying the relevant context, and every delegation must **return to its original caller**. All pipelines terminate at the triumvirate: **SM (delivery collector) → PO (product gate) → CEO (strategy endpoint)**.
+
+* **Trigger = Delegate:** "Trigger X" means `delegate_task` to agent X with a structured payload: `task_id` (from `.agile_system/board.json`), the relevant 5-file context delta, the expected deliverable + acceptance criteria, and `return_to` (the caller agent). No context, no deliverable, no return target = invalid trigger.
+* **Return to Caller:** On completion, the triggered agent MUST delegate the result **back to the original caller** with a structured completion payload: `task_id`, `state` (done/blocked/failed), artifacts (paths), and `next_actions`. The chain terminates ONLY when the caller is the terminal triumvirate (SM, PO, or CEO). An agent that completes a delegated task and reports "done" to nobody has violated the protocol.
+* **Convergence Rule (every pipeline → CEO/PO/SM):**
+  * *Delivery pipeline:* Dev / QA / DevOps / UX / Tech Lead → **SM** (orchestrates, collects) → **PO** (acceptance sign-off) → **CEO** (OKR/strategy review).
+  * *Research pipeline:* ML Engineer / Research Scientist → Chief Scientist (VP R&D) → **CEO**.
+  * *Executive pipeline:* CPO / CMO / CSO / CS → **CEO** (board review).
+  * *Exception:* when the original caller IS the terminal triumvirate, the return is a final report (no further delegation required).
+* **Persistent Return Bus:** `.agile_system/board.json` task-state transitions + the completion payload (logged to `docs/meetings/` or the task's `last_status`) ARE the return receipt. The caller reads the bus, not chat history.
+* **Anti-patterns:** empty "done" reports without artifacts; delegation without context or return target; agents terminating chains that should continue to SM/PO/CEO; direct @mentions outside ceremonies instead of delegation.
+
 ---
 
 ## 2. Exhaustive System Instruction Architecture for All 15 Subagents
