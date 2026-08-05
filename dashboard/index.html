@@ -66,10 +66,10 @@
                 <div class="flex flex-col w-20 md:w-36">
                     <div class="flex justify-between items-center text-[10px] md:text-xs font-mono mb-0.5">
                         <span class="text-slate-400 hidden sm:inline">Quota</span>
-                        <span :class="quotaUsage >= 95 ? 'text-rose-400 font-bold' : quotaUsage >= 80 ? 'text-amber-400' : 'text-cyan-400'">{{ quotaUsage }}%</span>
+                        <span :class="quotaUsage === null ? 'text-slate-500' : (quotaUsage >= 95 ? 'text-rose-400 font-bold' : quotaUsage >= 80 ? 'text-amber-400' : 'text-cyan-400')">{{ quotaUsage === null ? 'N/A' : quotaUsage + '%' }}</span>
                     </div>
                     <div class="w-full bg-slate-800 h-1.5 md:h-2 rounded-full overflow-hidden p-0.5 border border-slate-700/50">
-                        <div class="h-full rounded-full transition-all duration-500"
+                        <div v-if="quotaUsage !== null" class="h-full rounded-full transition-all duration-500"
                              :class="quotaUsage >= 95 ? 'bg-rose-500' : quotaUsage >= 80 ? 'bg-amber-500' : 'bg-gradient-to-r from-cyan-500 to-emerald-400'"
                              :style="{ width: quotaUsage + '%' }"></div>
                     </div>
@@ -339,7 +339,7 @@
                 const mobileMenuOpen = ref(false);
                 const currentStage = ref('DEV_EXECUTION');
                 const activeAgentId = ref('dev_agent');
-                const quotaUsage = ref(45);
+                const quotaUsage = ref(null); // null = N/A (no fabricated seed; sourced from telemetry.json)
                 let pollTimer = null;
 
                 const navItems = [
@@ -445,6 +445,8 @@
                                 ? t.current.quota_utilization : null;
                         if (typeof q === 'number') {
                             quotaUsage.value = Math.max(0, Math.min(100, Math.round(q * 100)));
+                        } else {
+                            quotaUsage.value = null; // genuine absence -> N/A (no fabricated number)
                         }
                     } catch (e) { /* telemetry is optional */ }
                 };
@@ -513,6 +515,7 @@
                             const q = (t && typeof t.quota_utilization === 'number') ? t.quota_utilization
                                 : (t && t.current && typeof t.current.quota_utilization === 'number') ? t.current.quota_utilization : null;
                             if (typeof q === 'number') quotaUsage.value = Math.max(0, Math.min(100, Math.round(q * 100)));
+                            else quotaUsage.value = null; // genuine absence -> N/A (no fabricated number)
                         } catch (e) { /* optional */ }
                     }
                 };
