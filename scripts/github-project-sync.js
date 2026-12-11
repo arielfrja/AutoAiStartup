@@ -291,7 +291,7 @@ function planPullBackfills(board, items) {
 
 function fetchProjectItems(mapping, projectNumber) {
   const ownerField = mapping.project.owner_type === 'organization' ? 'organization' : 'user';
-  const q = `query($login:String!,$number:Int!){ ${ownerField}(login:$login){ projectV2(number:$number){ items(first:100){ nodes{ id fieldValues(first:10){ nodes{ ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } ... on ProjectV2ItemFieldNumberValue{ number field{ ... on ProjectV2FieldCommon{ name } } } } content{ ... on Issue{ title body } } } } } } }`;
+  const q = `query($login:String!,$number:Int!){ ${ownerField}(login:$login){ projectV2(number:$number){ items(first:100){ nodes{ id fieldValues(first:10){ nodes{ ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } ... on ProjectV2ItemFieldNumberValue{ number field{ ... on ProjectV2FieldCommon{ name } } } } content{ ... on Issue{ title body } } } } } } } }`;
   const out = gh(['api', 'graphql', '-f', `query=${q}`, '-f', `login=${mapping.project.owner}`, '-F', `number=${projectNumber}`]);
   const nodes = JSON.parse(out).data[ownerField].projectV2.items.nodes;
   const statusField = mapping.project.fields.status;

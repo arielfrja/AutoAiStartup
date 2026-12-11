@@ -152,5 +152,16 @@ console.log('[11] Estimate/Retry number transport (PR-2, Q5 bidirectional)');
   ok('buildPlan task carries estimate for push', planNow.tasks[0].estimate === 4);
 }
 
+console.log('[12] pull query brace balance (live-verified 2026-12-11: PR-2 query was one } short)');
+{
+  const src = fs.readFileSync(path.join(ROOT, 'scripts/github-project-sync.js'), 'utf8');
+  const m = src.match(/const q = `([^`]+)`;/);
+  ok('fetchProjectItems query found', !!m);
+  const q = m[1].replace(/\$\{ownerField\}/g, 'user');
+  let depth = 0, okDepth = true;
+  for (const ch of q) { if (ch === '{') depth++; else if (ch === '}') { depth--; if (depth < 0) okDepth = false; } }
+  ok('query braces balanced (final depth 0)', okDepth && depth === 0);
+}
+
 console.log(`\nRESULT: PASS=${pass} FAIL=0`);
 console.log('VERIFIED_PASS');
