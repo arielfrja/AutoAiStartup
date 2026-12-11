@@ -9,19 +9,83 @@
 #   - after CLOSE: dispatch each participant -> pull ceremony info into own RAM
 # Usage: ceremony-run.sh <project_root> <name>
 # Env: OPENCODE_DRY_RUN=1 -> simulate sub-agent replies (no token spend).
+# Env: OPENCODE_BIN=<path> -> opencode binary override (first in resolution chain).
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 NAME="${2:?}"
 STATE="$PROJECT/.agile_system/ceremony_state.json"
-OPENCODE=/data/data/com.termux/files/home/.local/share/reflex/bun/bin/opencode
+# ---- opencode binary resolution (TASK-C7-15) ---------------------
+# Chain: $OPENCODE_BIN override -> `command -v opencode` ->
+# $HOME/.opencode/bin/opencode -> $PREFIX/bin/opencode. The binary path
+# was previously hardcoded to a device path that does not exist on this
+# install, so every armed ceremony aborted with ENGINE ERROR and produced
+# no agent replies. Resolution uses shell builtins only, so it still fails
+# clearly on a stripped scheduler PATH (no external commands needed).
+OPENCODE=""
+OPENCODE_SEARCHED=""
+_oc_try() { # candidate -> 0 iff an executable regular file
+  [ -n "${1:-}" ] || return 1
+  OPENCODE_SEARCHED="${OPENCODE_SEARCHED:+$OPENCODE_SEARCHED, }$1"
+  [ -f "$1" ] && [ -x "$1" ]
+}
+if [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
+  _oc_home_cand=""
+  [ -n "${HOME:-}" ] && _oc_home_cand="$HOME/.opencode/bin/opencode"
+  _oc_prefix_cand="${PREFIX-/data/data/com.termux/files/usr}/bin/opencode"
+  if [ -n "${OPENCODE_BIN:-}" ] && _oc_try "$OPENCODE_BIN"; then
+    OPENCODE="$OPENCODE_BIN"
+  else
+    _oc_cmd="$(command -v opencode 2>/dev/null || true)"
+    if [ -n "$_oc_cmd" ] && _oc_try "$_oc_cmd"; then
+      OPENCODE="$_oc_cmd"
+    elif [ -n "$_oc_home_cand" ] && _oc_try "$_oc_home_cand"; then
+      OPENCODE="$_oc_home_cand"
+    elif _oc_try "$_oc_prefix_cand"; then
+      OPENCODE="$_oc_prefix_cand"
+    fi
+  fi
+  if [ -z "$OPENCODE" ]; then
+    _oc_msg="**Agent launch core binary missing. Ceremony ABORTED — this session has NO agent replies. Searched: ${OPENCODE_SEARCHED:-<none>}. Set OPENCODE_BIN to a working opencode binary.**"
+    # Best-effort copy into the live session log (existing ENGINE ERROR
+    # abort format, builtin-only so a PATH-less env still records it);
+    # the stderr copy below is the authoritative failure signal.
+    if [ -f "$STATE" ]; then
+      _oc_state_content="$(<"$STATE")"
+      if [[ "$_oc_state_content" =~ \"log\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+        { echo ""; echo "### [ENGINE ERROR] (auto)"; echo ""; echo "$_oc_msg"; } \
+          >> "$PROJECT/${BASH_REMATCH[1]}" 2>/dev/null || true
+      fi
+    fi
+    {
+      echo ""
+      echo "### [ENGINE ERROR] (auto)"
+      echo ""
+      echo "$_oc_msg"
+    } >&2
+    echo "[ceremony-run] FATAL: opencode binary not found — aborting ceremony (searched: ${OPENCODE_SEARCHED:-<none>})" >&2
+    if command -v termux-notification >/dev/null 2>&1; then
+      termux-notification --title "CEREMONY ABORTED: opencode binary missing" \
+        --content "Searched: ${OPENCODE_SEARCHED:-<none>} — set OPENCODE_BIN" 2>/dev/null || true
+    fi
+    exit 2
+  fi
+fi
 # Bootstrap env for termux-job-scheduler (minimal env: PATH=/usr/bin, no BUN_INSTALL/LD_PRELOAD).
 # Without these, bun-termux cannot find its shim -> opencode exits with
 # "bun-termux: shim not found" -> empty reply -> "(no reply)" in the session log.
-export BUN_INSTALL="${BUN_INSTALL:-$HOME/.local/share/reflex/bun}"
-case ":$PATH:" in
-  *:"$BUN_INSTALL/bin":*) ;;
-  *) export PATH="$BUN_INSTALL/bin:$PATH" ;;
-esac
+# BUN_INSTALL is derived from the resolved binary's parent dir only when
+# that dir exists; otherwise it is left untouched (never fabricated).
+if [ "${OPENCODE_DRY_RUN:-0}" != "1" ] && [ -n "$OPENCODE" ]; then
+  _oc_bin_dir="$(dirname -- "$OPENCODE" 2>/dev/null || true)"
+  _oc_parent="$(dirname -- "$_oc_bin_dir" 2>/dev/null || true)"
+  if [ -n "$_oc_parent" ] && [ -d "$_oc_parent" ]; then
+    export BUN_INSTALL="${BUN_INSTALL:-$_oc_parent}"
+    case ":$PATH:" in
+      *:"$BUN_INSTALL/bin":*) ;;
+      *) export PATH="$BUN_INSTALL/bin:$PATH" ;;
+    esac
+  fi
+fi
 case ":${LD_PRELOAD:-}:" in
   *:/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so:*) ;;
   *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/data/data/com.termux/files/usr/lib/libtermux-exec-ld-preload.so" ;;
