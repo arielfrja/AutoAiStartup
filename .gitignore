@@ -23,3 +23,6 @@ docs/meetings/
 docs/feedback/inbox/
 experiments/
 
+
+# Generated snapshot (regenerated on serve by scripts/generate-mission-page.js) — never committed
+dashboard/mission.html
