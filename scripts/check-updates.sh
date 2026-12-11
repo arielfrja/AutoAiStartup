@@ -32,9 +32,9 @@ REMOTE_TAG=""; REMOTE_REPO=""
 # --- canonical name filters (only AutoAiStartup files are synced) ---
 known_agent() { # $1 = source basename (e.g. chief-scientist-agent.md)
   case "$1" in
-    ceo-agent.md|cpo-agent.md|cmo-agent.md|cso-agent.md|cs-agent.md| \
-    chief-scientist-agent.md|research-scientist-agent.md|ml-engineer-agent.md| \
-    po-agent.md|ux-agent.md|tech-lead-agent.md|sm-agent.md|dev-agent.md|qa-agent.md|devops-agent.md) return 0 ;;
+    ceo-agent.md|cmo-agent.md|cs-agent.md| \
+    chief-scientist-agent.md|research-scientist-agent.md| \
+    po-agent.md|ux-agent.md|tech-lead-agent.md|sm-agent.md|dev-agent.md|qa-agent.md|devops-agent.md|security-agent.md|agentops-agent.md) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -52,13 +52,13 @@ known_command() {
 }
 known_script() {
   case "$1" in
-    ceremony.sh|schedule-ceremonies.sh|serve-dashboard.sh|control-tower-server.js|feedback-ingest.sh|check-updates.sh) return 0 ;;
+    ceremony.sh|ceremony-run.sh|schedule-ceremonies.sh|serve-dashboard.sh|control-tower-server.js|control-tower-server-hardened.js|feedback-ingest.sh|check-updates.sh|cleanup.sh|context-skeleton.sh|github-project-sync.js|parse-reply.py|agent-env.sh|generate-mission-page.js|github-apps-manifest.js|github-apps-token.js|github-apps-create.js|github-apps-status.js|github-apps-create-test.js|generate-mission-page-test.js) return 0 ;;
     *) return 1 ;;
   esac
 }
 known_template() {
   case "$1" in
-    board.json|okrs.json|workflows.json|telemetry.json|schedule.json|ceremony_state.json|system_snapshot.json|manifest.md) return 0 ;;
+    board.json|okrs.json|workflows.json|telemetry.json|schedule.json|ceremony_state.json|system_snapshot.json|manifest.md|github-project-mapping.json|github-apps-matrix.json) return 0 ;;
     *) return 1 ;;
   esac
 }
