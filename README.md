@@ -1,23 +1,24 @@
 # AutoAiStartup
 
-> The canonical, installable source for the **Autonomous AI Startup Company** framework — a 24/7 multi-agent enterprise that runs strategy, R&D, product, engineering, QA, release, growth, and customer success autonomously. 15 corporate subagents, zero-loss memory, R&D spike sandbox.
+> The canonical, installable source for the **Autonomous AI Startup Company** framework — a 24/7 multi-agent enterprise that runs strategy, R&D, product, engineering, QA, release, growth, customer success, fleet security and agent operations autonomously. 14 corporate subagents, zero-loss memory, R&D spike sandbox.
 
 ## What it gives you
 
-15 specialized AI subagents organised in a corporate structure, orchestrated by a Scrum Master through a deterministic state machine, with:
+14 specialized AI subagents organised in a corporate structure, orchestrated by a Delivery Orchestrator (`sm-agent`) through a deterministic state machine, with:
 
-- **Layer 1 — Executive:** `ceo-agent`, `cpo-agent`, `cmo-agent`, `cso-agent`, `cs-agent`
-- **Layer 2 — R&D Arm:** `chief-scientist-agent` (VP R&D), `research-scientist-agent`, `ml-engineer-agent` — de-risk unproven algorithms in `experiments/` before they touch `src/`
+- **Layer 1 — Executive:** `ceo-agent`, `cmo-agent` (Growth & Revenue), `cs-agent`
+- **Layer 2 — R&D Arm:** `chief-scientist-agent` (VP R&D), `research-scientist-agent` (Research Engineer) — de-risk unproven algorithms in `experiments/` before they touch `src/`
 - **Layer 3 — Product & Architecture:** `po-agent`, `ux-agent`, `tech-lead-agent`
-- **Layer 4 — Delivery:** `sm-agent`, `dev-agent`, `qa-agent`, `devops-agent`
-- **Quality gate:** `critic-agent` (read-only Gauntlet critic)
+- **Layer 4 — Delivery:** `sm-agent` (Delivery Orchestrator), `dev-agent`, `qa-agent`, `devops-agent`
+- **Layer 5 — Fleet & Security:** `security-agent` (key-blind fleet audit → CEO), `agentops-agent` (fleet reliability → CEO + SM)
+- **Quality gate:** the Gauntlet loop — an AgentOps-owned function invoked by SM (no critic seat)
 
 Operational features (per `specs.md`):
 
 - **R&D Spike pipeline** — high-risk features branch into `RESEARCH_FEASIBILITY_SPIKE`: PoC in `experiments/prototypes/`, dataset in `experiments/datasets/`, metrics in `experiments/evaluations/`, a feasibility report, a VP R&D Go/No-Go ruling. Go → refactor into `src/`. No-Go → roadmap adjusts. No PoC code pollutes production.
 - **24/7 ceremonies** — Micro-Sync (1h), Sprint Cycle (6–12h), Executive Board Review (24h). All asynchronous via structured `.agile_system/` and `docs/meetings/` files; never free-form chat.
 - **Quota circuit breaker** — 80% warning pauses background tasks; 95% safe-pause snapshots state, locks the board, suspends loops; auto-resumes on quota reset.
-- **Zero-loss memory** — `docs/strategy/user_intent_raw.md` is the immutable Source of Truth. Subagents receive **5 files per invocation** (never full history), chosen by domain: Delivery / Research / Executive payloads.
+- **Zero-loss memory** — `docs/strategy/user_intent_raw.md` is the immutable Source of Truth. Subagents receive **5 files per invocation** (never full history), chosen by domain: Delivery / Research / Executive / Fleet payloads.
 - **4 Human Decision Gates only** — initial seed vision, external financial/legal, fundamental strategic pivot, 5-loop emergency deadlock. Otherwise 99% autonomous.
 - **Customer feedback intake** — bugs, reviews, feature requests, support, and praise enter via a single ingestion path (`/startup-feedback` or `scripts/feedback-ingest.sh`). Tickets are open-write to all agents, read-restricted to Customer Success. Aggregated in `docs/feedback/insights.md` and surfaced to executives.
 - **Self-updating plugin** — `scripts/check-updates.sh` syncs agents, commands, scripts, and templates from the installed CLI config AND from the canonical GitHub repository (via tagged releases on master). Runs daily (Termux job 3004) and on `/startup-resume` step 0. Version-gated via `VERSION` file.
@@ -57,8 +58,8 @@ cd AutoAiStartup
 ./install.sh --target antigravity    # ~/.antigravity/
 ./install.sh --target generic        # $PLUGIN_TARGET_DIR or ~/.auto-ai-startup/
 
-# copy instead of symlink, dry-run, or uninstall
-./install.sh --copy
+# files are copied (never symlinked) so installs survive container volume mounts
+./install.sh --copy     # explicit copy flag (this is already the default)
 ./install.sh --dry-run
 ./install.sh --uninstall
 ```
@@ -95,7 +96,7 @@ Go from zero to a running autonomous startup in under a day:
    | `.agile_system/board.json` | Task board (kanban columns + all tasks) |
    | `.agile_system/okrs.json` | Quarterly OKRs — the company's goals |
    | `.agile_system/telemetry.json` | Usage and health counters |
-   | `.agile_system/agent_workspaces/<agent_id>/context.md` | Per-agent working RAM (15 agents) |
+   | `.agile_system/agent_workspaces/<agent_id>/context.md` | Per-agent working RAM (14 agents) |
    | `docs/strategy/user_intent_raw.md` | **Immutable Source of Truth** — never rewritten; read by every agent |
 5. **Start the 24/7 autonomous loop** — run in your CLI:
    ```
@@ -106,7 +107,7 @@ Go from zero to a running autonomous startup in under a day:
    ```bash
    ./scripts/serve-dashboard.sh
    ```
-   Then visit **http://localhost:8080/dashboard** — 3 tabs: **Agile Task Board**, **Meetings & Ceremonies**, **15 Agent Workspaces**.
+   Then visit **http://localhost:8080/dashboard** — 3 tabs: **Agile Task Board**, **Meetings & Ceremonies**, **14 Agent Workspaces**.
 
 
 ## Commands
@@ -115,8 +116,8 @@ All functionality is exposed as slash commands inside your CLI agent:
 
 | Command | What it does |
 |---------|--------------|
-| `/startup-init` | **Seed** — scaffolds the full enterprise in the current repo: `.agile_system/` state files, `docs/` tree, `experiments/` R&D sandbox, `src/`/`tests/`/`infra/`, and the 15 corporate agents. Waits for the seed vision (Gate 1). |
-| `/startup-resume` | **Run** — resumes the enterprise: CEO evaluates the snapshot, wakes all 15 agents, and continues the autonomous loop (step 0 = update check). |
+| `/startup-init` | **Seed** — scaffolds the full enterprise in the current repo: `.agile_system/` state files, `docs/` tree, `experiments/` R&D sandbox, `src/`/`tests/`/`infra/`, and the 14 corporate agents. Waits for the seed vision (Gate 1). |
+| `/startup-resume` | **Run** — resumes the enterprise: CEO evaluates the snapshot, wakes the active agents (14-agent catalog; subset per `schedule.json`), and continues the autonomous loop (step 0 = update check). |
 | `/startup-dashboard` | **Control Tower** — serves the zero-backend dashboard at `:8080/dashboard` and opens it in your browser. |
 | `/startup-update` | **Sync updates** — propagates updated agents/skills/commands/scripts/templates from the installed CLI config (and canonical GitHub releases) into this project. Also runs on `/startup-resume` step 0 and the daily `update_check` cadence. |
 | `/startup-feedback` | **Customer feedback intake** — ingests bug / review / feature / support / praise into `docs/feedback/inbox` + `insights.md`, creates a board task for bugs, and updates telemetry. |
@@ -126,7 +127,7 @@ All functionality is exposed as slash commands inside your CLI agent:
 In any project repo, from a CLI agent powered by the installed plugin:
 
 ```
-/startup-init              # scaffold the 15-agent company in the current repo
+/startup-init              # scaffold the 14-agent company in the current repo
 /startup-dashboard         # serve the zero-backend dashboard at :8080/dashboard
 /startup-feedback          # ingest customer feedback (bug, review, feature, support, praise)
 /startup-update            # manually trigger the update-check & sync cycle
@@ -154,7 +155,7 @@ AutoAiStartup/
 ├── AGENTS.md            # cross-CLI global agent rules
 ├── install.sh           # cross-CLI installer
 ├── package.json
-├── agents/              # 15 agent system prompts (portable; no host paths)
+├── agents/              # 14 agent system prompts (portable; no host paths)
 ├── commands/            # slash commands: startup-init, startup-dashboard, startup-resume
 ├── scripts/             # ceremony.sh, serve-dashboard.sh, control-tower-server.js, schedule-ceremonies.sh
 ├── dashboard/           # zero-backend Control Tower (Vue 3 + Tailwind via CDN)

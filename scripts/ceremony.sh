@@ -14,13 +14,35 @@ STATE="$PROJECT/.agile_system/ceremony_state.json"
 
 PARTICIPANTS_MICRO='["dev-agent","qa-agent","tech-lead-agent","devops-agent","sm-agent"]'
 PARTICIPANTS_SPRINT='["po-agent","ux-agent","tech-lead-agent","dev-agent","qa-agent","sm-agent"]'
-PARTICIPANTS_EXEC='["ceo-agent","cpo-agent","cmo-agent","cso-agent","cs-agent"]'
+PARTICIPANTS_EXEC='["ceo-agent","cmo-agent","cs-agent","security-agent","agentops-agent"]'
 
 case "$NAME" in
   micro_sync) PARTICIPANTS="$PARTICIPANTS_MICRO" ;;
   sprint_cycle) PARTICIPANTS="$PARTICIPANTS_SPRINT" ;;
   exec_review) PARTICIPANTS="$PARTICIPANTS_EXEC" ;;
 esac
+
+# Dogfood active-subset gate (specs §9.4): if the instance schedule.json sets a
+# non-empty active_agents list, ceremonies invoke only that subset (catalog
+# cadence lists above stay the default). Empty/absent = full catalog.
+ACTIVE_AGENTS_FILE="$PROJECT/.agile_system/schedule.json"
+if [ -f "$ACTIVE_AGENTS_FILE" ]; then
+  FILTERED="$(python3 - "$ACTIVE_AGENTS_FILE" "$PARTICIPANTS" <<'PYFILTER'
+import json,sys
+try:
+    active=json.load(open(sys.argv[1])).get("active_agents") or []
+    parts=json.loads(sys.argv[2])
+except Exception:
+    print(sys.argv[2]); sys.exit(0)
+if active:
+    kept=[p for p in parts if p in active]
+    print(json.dumps(kept) if kept else sys.argv[2])
+else:
+    print(sys.argv[2])
+PYFILTER
+)"
+  [ -n "$FILTERED" ] && PARTICIPANTS="$FILTERED"
+fi
 
 case "$ACTION" in
   status)
@@ -76,7 +98,7 @@ EOF
 - (number only, no narrative)
 
 ## Conversation
-- Shared space. Leader (sm-agent / ceo-agent) opens; participants append when addressed or when they have something to say. Agents speak in their own words — no scripting.
+- Shared space. Leader (Delivery Orchestrator sm-agent / ceo-agent) opens with a structured state summary (goal, board state, blockers, quota); participants append structured updates when addressed. No facilitation chat/greetings.
 EOF
     termux-notification --title "MEETING STARTED: $NAME" \
       --content "Participants pause their current tasks now. Log: $LOG" \

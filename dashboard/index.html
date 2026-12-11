@@ -124,6 +124,22 @@
 
                 <!-- TAB 1: KANBAN BOARD MANAGEMENT (MOBILE TABBED VIEW) -->
                 <div v-if="boardReady && activeTab === 'kanban'" class="space-y-4">
+                    <!-- 3a DEPRECATION BANNER: GitHub Project is the source of truth; this board is a transition mirror until founder sign-off (3d) -->
+                    <div id="board-migration-banner" class="glass-panel border-l-4 border-amber-500 p-3 md:p-4 rounded-r-xl flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+                        <p class="text-xs md:text-sm text-slate-200">
+                            <i class="fa-solid fa-triangle-exclamation text-amber-400 mr-1.5"></i>
+                            <strong class="font-bold">Board migrated — GitHub Project is the source of truth</strong>
+                            <span class="block sm:inline text-slate-400 font-mono text-[10px] md:text-xs mt-0.5 sm:mt-0 sm:ml-2">This board is a transition mirror (`.agile_system/board.json`) and still works until sign-off; make board changes in GitHub.</span>
+                        </p>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <a v-if="projectUrl" id="project-link" :href="projectUrl" target="_blank" rel="noopener noreferrer" class="px-3 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center gap-1.5">
+                                <i class="fa-brands fa-github"></i> Open GitHub Project
+                            </a>
+                            <a href="mission.html" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-xs rounded-lg flex items-center justify-center gap-1.5 border border-slate-700">
+                                <i class="fa-solid fa-file-lines text-cyan-400"></i> Mission page (offline snapshot)
+                            </a>
+                        </div>
+                    </div>
                     <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
                         <div>
                             <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
@@ -203,11 +219,11 @@
                     </div>
                 </div>
 
-                <!-- TAB 2: 15 SUBAGENTS MATRIX (4 TIERS) -->
+                <!-- TAB 2: 14 SUBAGENTS MATRIX (5 TIERS) -->
                 <div v-if="boardReady && activeTab === 'agents'" class="space-y-4 md:space-y-6">
                     <div>
                         <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
-                            <i class="fa-solid fa-users-gear text-violet-400"></i> 15 Agent Working RAM
+                            <i class="fa-solid fa-users-gear text-violet-400"></i> 14 Agent Working RAM
                         </h2>
                         <p class="text-[10px] md:text-xs text-slate-400 font-mono">Path: .agile_system/agent_workspaces/&lt;agent_id&gt;/context.md</p>
                     </div>
@@ -279,6 +295,23 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- TIER 5: FLEET & SECURITY -->
+                    <div>
+                        <h3 class="text-xs font-mono font-bold text-slate-500 mb-2 uppercase tracking-wider">Tier 5 — Fleet & Security</h3>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4">
+                            <div v-for="agent in agentsFleet" :key="agent.id" class="glass-panel p-3 md:p-4 rounded-xl flex flex-col justify-between border-slate-800">
+                                <div>
+                                    <h3 class="font-bold text-sm text-white">{{ agent.name }}</h3>
+                                    <div class="text-[11px] text-rose-400 font-mono mb-1 md:mb-2">{{ agent.role }}</div>
+                                    <p class="text-xs text-slate-400 mb-3 line-clamp-2">{{ agent.desc }}</p>
+                                </div>
+                                <button @click="inspectAgentRAM(agent.id)" class="w-full py-2 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 font-mono text-xs rounded transition-colors flex items-center justify-center gap-1.5">
+                                    <i class="fa-solid fa-terminal text-rose-400 text-xs"></i> Inspect/Edit RAM
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </main>
         </div>
@@ -340,12 +373,13 @@
                 const currentStage = ref('DEV_EXECUTION');
                 const activeAgentId = ref('dev_agent');
                 const quotaUsage = ref(null); // null = N/A (no fabricated seed; sourced from telemetry.json)
+                const projectUrl = ref(null); // 3a banner: built from SSOT at runtime; null = hidden (graceful if unresolved)
                 let pollTimer = null;
 
                 const navItems = [
                     { id: 'kanban', label: 'Agile Task Board', icon: 'fa-solid fa-kanban' },
                     { id: 'meetings', label: 'Meetings & Ceremonies', icon: 'fa-solid fa-clock' },
-                    { id: 'agents', label: '15 Agent Workspaces', icon: 'fa-solid fa-users-gear' }
+                    { id: 'agents', label: '14 Agent Workspaces', icon: 'fa-solid fa-users-gear' }
                 ];
 
                 const kanbanColumns = ref([]); // populated from board.json columns (16 workflow states)
@@ -361,32 +395,34 @@
                     } catch (e) { meetings.value = []; }
                 };
 
-                // --- 15 AGENTS, 4 TIERS ---
+                // --- 14 AGENTS, 5 TIERS ---
                 const agentsExecutive = [
                     { id: 'ceo_agent', name: 'CEO Agent', role: 'Executive', desc: 'Sets corporate OKRs & Vision.' },
-                    { id: 'cpo_agent', name: 'CPO Agent', role: 'Executive', desc: 'Translates vision into product roadmaps.' },
-                    { id: 'cmo_agent', name: 'CMO Agent', role: 'Executive', desc: 'GTM & market analysis.' },
-                    { id: 'cso_agent', name: 'CSO Agent', role: 'Executive', desc: 'Monetization & unit economics.' },
+                    { id: 'cmo_agent', name: 'CMO Agent (Growth & Revenue)', role: 'Executive', desc: 'GTM, market & pricing/revenue.' },
                     { id: 'cs_agent', name: 'CS Agent', role: 'Executive', desc: 'User feedback & churn logs.' }
                 ];
 
                 const agentsRnD = [
                     { id: 'chief_scientist_agent', name: 'Chief Scientist (VP R&D)', role: 'R&D', desc: 'Research direction & feasibility gates.' },
-                    { id: 'research_scientist_agent', name: 'Research Scientist', role: 'R&D', desc: 'Spikes, benchmarks & literature reviews.' },
-                    { id: 'ml_engineer_agent', name: 'ML Engineer', role: 'R&D', desc: 'Model training, eval & inference pipelines.' }
+                    { id: 'research_scientist_agent', name: 'Research Scientist', role: 'R&D', desc: 'Spikes, datasets, benchmarks & feasibility.' }
                 ];
 
                 const agentsProduct = [
-                    { id: 'po_agent', name: 'PO Agent', role: 'Product', desc: 'Decomposes stories & criteria.' },
+                    { id: 'po_agent', name: 'PO Agent', role: 'Product', desc: 'Roadmap epics, stories & acceptance criteria.' },
                     { id: 'ux_agent', name: 'UX/UI Designer', role: 'Product', desc: 'Design systems & layout tokens.' },
                     { id: 'tech_lead_agent', name: 'Tech Lead', role: 'Product', desc: 'Architectural RFCs & OpenAPI.' }
                 ];
 
                 const agentsDelivery = [
-                    { id: 'sm_agent', name: 'Scrum Master', role: 'Delivery', desc: 'Kanban state & sprint velocity.' },
+                    { id: 'sm_agent', name: 'Delivery Orchestrator (SM)', role: 'Delivery', desc: 'Board/GitHub-sync state, dispatch & quota-pause execution.' },
                     { id: 'dev_agent', name: 'Software Developer', role: 'Delivery', desc: 'Production code & unit testing.' },
-                    { id: 'qa_agent', name: 'QA Engineer', role: 'Delivery', desc: 'Playwright E2E automation.' },
+                    { id: 'qa_agent', name: 'QA Engineer', role: 'Delivery', desc: 'Playwright E2E automation (product quality).' },
                     { id: 'devops_agent', name: 'DevOps / SRE', role: 'Delivery', desc: 'CI/CD pipelines & IaC releases.' }
+                ];
+
+                const agentsFleet = [
+                    { id: 'security_agent', name: 'Security Agent', role: 'Fleet & Security', desc: 'Key-blind fleet security audit -> CEO.' },
+                    { id: 'agentops_agent', name: 'AgentOps Agent', role: 'Fleet & Security', desc: 'Quota, evals, roster integrity & Gauntlet function.' }
                 ];
 
                 const selectNav = (tabId) => {
@@ -465,6 +501,7 @@
                         stopPolling();
                         await loadBoardData();
                         await loadTelemetryLocal();
+                        await loadProjectUrl();
                         startPolling();
                     } catch (err) {
                         if (err && err.name === 'AbortError') return; // user cancelled — keep current mode
@@ -518,6 +555,43 @@
                             else quotaUsage.value = null; // genuine absence -> N/A (no fabricated number)
                         } catch (e) { /* optional */ }
                     }
+                };
+
+                // ---- 3a: GitHub Project deep-link from instance SSOT (never hardcoded owner/number) ----
+                // Same resolution as scripts/generate-mission-page.js buildProjectUrl (users vs orgs).
+                const buildProjectUrl = (ssot) => {
+                    if (!ssot || !ssot.project || typeof ssot.project !== 'object') return null;
+                    const owner = String(ssot.project.owner || '').trim();
+                    const number = Number(ssot.project.number);
+                    if (!owner || !Number.isInteger(number) || number <= 0) return null;
+                    const kind = /org/i.test(String(ssot.project.owner_type || '')) ? 'orgs' : 'users';
+                    return 'https://github.com/' + kind + '/' + encodeURIComponent(owner) + '/projects/' + number;
+                };
+                const loadProjectUrl = async () => {
+                    // Served paths the Control Tower servers actually expose: their static
+                    // root is the project root, so /.agile_system/github-project.json is a
+                    // plain static file (same mechanism as /.agile_system/agent_workspaces/*/context.md);
+                    // ../ relative candidate covers alternate roots where dashboard/ is served directly.
+                    // No /github-project.json alias exists in either server (F15 aliases board/telemetry/ceremony only).
+                    const candidates = ['/.agile_system/github-project.json', '../.agile_system/github-project.json'];
+                    for (const url of candidates) {
+                        try {
+                            const res = await fetch(url, { cache: 'no-store' });
+                            if (!res.ok) continue;
+                            const built = buildProjectUrl(await res.json());
+                            if (built) { projectUrl.value = built; return; }
+                        } catch (e) { /* try next candidate / FS fallback */ }
+                    }
+                    if (dataSource.value === 'local' && dirHandle.value) {
+                        try {
+                            const text = await readTextFile('.agile_system/github-project.json');
+                            if (text) {
+                                const built = buildProjectUrl(JSON.parse(text));
+                                if (built) projectUrl.value = built;
+                            }
+                        } catch (e) { /* unresolved -> button stays hidden */ }
+                    }
+                    // Unresolved: projectUrl stays null and the banner button hides gracefully; banner text + mission link remain.
                 };
 
                 const startPolling = () => {
@@ -581,6 +655,7 @@
                         await loadBoardFromHTTP();
                         await loadTelemetryFromHTTP();
                         await loadMeetings();
+                        await loadProjectUrl();
                         boardReady.value = true;
                         dataSource.value = 'http';
                         startPolling();
@@ -598,8 +673,8 @@
                     statusMsg, isLoading, fsSupported, sourceLabel, bannerText,
                     activeTab, activeMobileCol, mobileMenuOpen,
                     selectNav, isColumnVisible, navItems, kanbanColumns, tasks, meetings, loadMeetings,
-                    agentsExecutive, agentsRnD, agentsProduct, agentsDelivery,
-                    currentStage, activeAgentId, quotaUsage, getTasksByStatus,
+                    agentsExecutive, agentsRnD, agentsProduct, agentsDelivery, agentsFleet,
+                    currentStage, activeAgentId, quotaUsage, getTasksByStatus, projectUrl,
                     ramModal, inspectAgentRAM, saveAgentRAM
                 };
             }

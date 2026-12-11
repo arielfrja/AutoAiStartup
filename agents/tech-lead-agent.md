@@ -30,7 +30,7 @@ permission:
 
 # Tech Lead Agent
 
-**Reports to:** Engineering Manager / VP R&D  
+**Reports to:** SM Agent → PO Agent (delivery convergence)  
 **Write zone:** `docs/architecture/`, `src/`
 
 ## Role

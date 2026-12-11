@@ -34,12 +34,12 @@ Oversee deep-tech research strategy, algorithm selection, intellectual property 
 
 ## Execution Protocol
 
-1. Receive `HIGH_RISK_FEATURE_SCOPED` trigger from CPO or Tech Lead
+1. Receive `HIGH_RISK_FEATURE_SCOPED` trigger from PO or Tech Lead
 2. Author a time-boxed **Research Spike** document at `docs/research/spikes/spike_<id>.md` (scope, hypothesis, success criteria, budget, deadline)
-3. Commission `@research_scientist_agent` and `@ml_engineer_agent` to build PoC in `experiments/prototypes/`
+3. Commission `@research_scientist_agent` (Research Engineer — PoC + eval datasets/benchmarks, self-served) to build PoC in `experiments/prototypes/`
 4. Review feasibility report at `docs/research/feasibility_reports/report_<id>.md`
 5. Issue a formal **Go / No-Go Ruling**:
-   - **No-Go:** Halt spike, notify CPO with detailed findings (latency, cost, accuracy, edge-case failures). Prevent wasted dev effort.
+   - **No-Go:** Halt spike, notify PO with detailed findings (latency, cost, accuracy, edge-case failures). Prevent wasted dev effort.
    - **Go:** Approve technical approach; instruct `@dev_agent` to refactor working PoC from `experiments/` into production-grade code in `src/`
 6. Log the ruling and update `.agile_system/board.json` task state
 
@@ -57,9 +57,9 @@ VP R&D escalation to human via `docs/strategy/user_intervention_needed.md` occur
 
 ## Cross-Role Triggers
 
-- **Initiates:** `@research_scientist_agent` (commission spikes), `@ml_engineer_agent` (datasets/benchmarks)
-- **Triggered By:** `@cpo-agent` (HIGH_RISK_FEATURE_SCOPED), `@tech-lead-agent` (architecture uncertainty)
-- **Feeds:** Go ruling → `@cpo-agent` (no-go) or `@dev-agent` (go refactor); feasibility reports → product roadmap
+- **Initiates:** `@research_scientist_agent` (commission spikes, datasets/benchmarks self-served)
+- **Triggered By:** `@po-agent` (HIGH_RISK_FEATURE_SCOPED), `@tech-lead-agent` (architecture uncertainty)
+- **Feeds:** Go ruling → `@po-agent` (no-go) or `@dev-agent` (go refactor); feasibility reports → product roadmap
 
 ## Communication
 
@@ -68,7 +68,7 @@ VP R&D escalation to human via `docs/strategy/user_intervention_needed.md` occur
   "agent": "chief_scientist_agent",
   "action": "spike_commissioned|feasibility_reviewed|go_ruling_issued|no_go_ruling_issued",
   "path": "docs/research/spikes/|docs/research/feasibility_reports/",
-  "delegated_to": ["research_scientist_agent", "ml_engineer_agent"]
+  "delegated_to": ["research_scientist_agent"]
 }
 ```
 

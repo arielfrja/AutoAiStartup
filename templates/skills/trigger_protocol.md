@@ -47,8 +47,9 @@ Do NOT end with "done" to nobody. The caller reads the return bus, not chat hist
 | Pipeline | Chain | Terminal |
 |----------|-------|----------|
 | Delivery | Dev / QA / DevOps / UX / Tech Lead → SM → PO → CEO | CEO |
-| Research | ML Eng / Research Scientist → Chief Scientist → CEO | CEO |
-| Executive | CPO / CMO / CSO / CS → CEO | CEO |
+| Research | Research Scientist → Chief Scientist → CEO | CEO |
+| Executive | PO / CMO / CS → CEO | CEO |
+| Fleet | Security → CEO (direct); AgentOps → CEO + SM (dual-return) | CEO |
 
 - SM collects delivery returns; PO gives acceptance sign-off; CEO reviews OKRs/strategy.
 - **Exception:** if your original caller IS the terminal (SM/PO/CEO), your return is the final report — no further delegation needed.

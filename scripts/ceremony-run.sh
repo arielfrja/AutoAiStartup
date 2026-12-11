@@ -44,6 +44,8 @@ MODEL="${CEREMONY_MODEL:-opencode/deepseek-v4-flash-free}"
 OPENCODE_EXTRA="${CEREMONY_OPENCODE_EXTRA:---pure --model $MODEL}"
 
 # ---- leader mapping by ceremony (must match ceremony.sh) ---------
+# micro/sprint leader = sm-agent in its Delivery Orchestrator role (dispatch/state
+# only — no standup/greeting facilitation); exec_review leader = ceo-agent.
 LEADER="sm-agent"
 case "$NAME" in
   micro_sync) LEADER="sm-agent" ;;
@@ -82,6 +84,36 @@ LOG="$(echo "$INTERNAL" | sed -n '3p')"
 LOG="$PROJECT/$LOG"
 mkdir -p "$(dirname "$LOG")" "$PROJECT/.agile_system/meetings"
 rm -f "$TMPSTATE"
+
+# ---- binary self-heal guard (prevents silent empty meetings) ----
+# If the resolved opencode binary (opencode.exe) is missing, attempt one
+# repair via the package postinstall; if that fails, abort the ceremony with
+# a visible [ENGINE ERROR] log entry instead of writing "(no reply)" forever.
+# NOTE: placed after $LOG is fully resolved (LOG="$PROJECT/$LOG" above), and
+# skipped in OPENCODE_DRY_RUN mode where $OPENCODE is a fake "echo [DRY]"
+# command, not a real binary.
+if [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
+  BIN_REAL="$(readlink -f "$OPENCODE" 2>/dev/null)"
+  if [ -n "$BIN_REAL" ] && [ ! -f "$BIN_REAL" ]; then
+    PKG_DIR="$(dirname "$(dirname "$BIN_REAL")")"   # .../node_modules/opencode-ai
+    echo "[ceremony-run] WARNING: opencode binary missing at $BIN_REAL — attempting postinstall repair"
+    if [ -f "$PKG_DIR/postinstall.mjs" ] && command -v node >/dev/null 2>&1; then
+      ( cd "$PKG_DIR" && node postinstall.mjs ) >/dev/null 2>&1
+      [ -f "$BIN_REAL" ] && echo "[ceremony-run] REPAIRED: $BIN_REAL restored"
+    fi
+    if [ ! -f "$BIN_REAL" ]; then
+      {
+        echo ""
+        echo "### [ENGINE ERROR] (auto)"
+        echo ""
+        echo "**Agent launch core binary missing at $BIN_REAL. Ceremony ABORTED — this session has NO agent replies. Repair run: node postinstall.mjs in $PKG_DIR.**"
+      } >> "${LOG:-$PROJECT/docs/meetings/undefined_ceremony.md}" 2>/dev/null || true
+      termux-notification --title "CEREMONY ABORTED: opencode binary missing" --content "$BIN_REAL missing — fix with: node $PKG_DIR/postinstall.mjs" 2>/dev/null || true
+      echo "[ceremony-run] FATAL: binary missing — aborting ceremony"
+      exit 2
+    fi
+  fi
+fi
 
 # ---- board file (machine record) ----------------------------------
 TS="$(date +%Y-%m-%d_%H%M)"
@@ -139,6 +171,21 @@ invoke_agent() { # agent prompt -> prints reply text
     case "$out" in
       *'"type":"error"'*|"") 
         echo "[ceremony-run] $agent attempt $attempt yielded no text (provider busy/network timeout) — retrying in 15s" >&2
+        # TASK-P2-02 escalation wiring: at 2/4/5 consecutive failures, log the
+        # cognitive tier tag resolved by the escalation-router so an operator sees
+        # "ESCALATION: ..." in the session log. Retry limits are NOT changed.
+        case "$attempt" in
+          2|4|5)
+            ESC_TIER="$(node -e '
+              const m = require(process.argv[1]);
+              process.stdout.write(m.resolveModelTier(process.argv[2], Number(process.argv[3])));
+            ' "$PROJECT/src/engine/escalation-router.js" "$agent" "$attempt" 2>/dev/null || true)"
+            if [ -n "$ESC_TIER" ]; then
+              echo "[ceremony-run] ESCALATION: $agent consecutive_failures=$attempt -> tier $ESC_TIER" >&2
+              { echo ""; echo "### [ESCALATION] (auto)"; echo ""; echo "**$agent failed $attempt consecutive times — cognitive tier escalated to \`$ESC_TIER\` (TASK-P2-02).**"; } >> "$LOG" 2>/dev/null || true
+            fi
+            ;;
+        esac
         [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep 15
         ;;
       *) break ;;
@@ -202,7 +249,7 @@ fi
   echo "## Meeting Plan"
   echo ""
   echo "- Ceremony: $CEREM"
-  echo "- Facilitator: $LEADER"
+  echo "- Leader (orchestrator): $LEADER"
   echo "- Participants: $(echo "$PARTICIPANTS" | tr '|' ' ')"
   echo "- Opened: $TS"
   echo "- Goal: $PLAN_GOAL"
@@ -210,7 +257,7 @@ fi
     echo "- Game pool (QA tests):"
     echo "$QA_GAMES" | sed 's/^/  - /'
   fi
-  echo "- Rules: speak in your own words; append under '### <name> (HH:MM)'; tag '@peer' to hand off."
+  echo "- Rules: structured updates only (Done/Doing/Blocked); append under '### <name> (HH:MM)'; tag '@peer' to hand off."
 } >> "$LOG"
 
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
@@ -218,7 +265,7 @@ OPEN="$(invoke_agent "$LEADER" "You are the qa-agent running a QA ceremony to te
 $QA_GAMES
 Game roles are NOT tied to company roles — every agent plays any role you assign. OPEN the game: invent the absurd premise, take the first role yourself in your opening message, and TAG the next participant with an @mention (assign them a fake title), e.g. '@dev-agent, as National Minister of Bird Affairs, what do you say?'. Return ONLY your opening message (must include an @mention to hand off).")"
 else
-OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, facilitator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony by writing a greeting in the shared context file at $LOG: state the session goal from the plan and TAG the next participant to speak with an @mention — e.g. '@tech-lead what do you think about that?'. Speak in your own words. Return ONLY your opening message (may contain @mentions).")"
+OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, leader/orchestrator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony in the shared context file at $LOG with a STRUCTURED state summary (no greeting/social facilitation): session goal from the plan, current board/quota state, known blockers — then TAG the next participant to speak with an @mention — e.g. '@tech-lead-agent what do you think about that blocker?'. Return ONLY your opening message (may contain @mentions).")"
 fi
 if [ -n "$OPEN" ]; then
   ctx_append "$LEADER" "$OPEN"
@@ -283,6 +330,31 @@ while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
   done
 done
 
+# ---- phase 2.5: DAG DEPENDENCY GUARD (TASK-P1-02, warning-only) ------
+# Before the runner closes/moves board tasks, validate the dependency graph
+# over the live board. If a cycle would form (e.g. task X depends_on Y and
+# Y depends_on X), log a visible warning to the session log — but NEVER
+# hard-fail the ceremony (dependency metadata is advisory on this board).
+node - "$PROJECT" <<'NODE' >>"$LOG" 2>&1 || true
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+try {
+  const { validateTaskDAG } = require(path.join(root, 'src/engine/dag-validator.js'));
+  const board = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'));
+  const tasks = (board.tasks || []).map(t => ({ id: t.id, depends_on: t.depends_on || [] }));
+  if (tasks.length === 0) { process.exit(0); }
+  try {
+    validateTaskDAG(tasks);
+    console.log('### [DAG GUARD] (auto)\n\nDependency graph valid — no cycles across ' + tasks.length + ' board tasks. (TASK-P1-02)');
+  } catch (e) {
+    console.log('### [DAG GUARD WARNING] (auto)\n\n**' + e.message + ' — review before closing dependent tasks (TASK-P1-02).**');
+  }
+} catch (e) {
+  console.log('### [DAG GUARD] (auto)\n\nDAG guard skipped: ' + e.message);
+}
+NODE
+
 # ---- phase 3: CLOSURE (always runs — idempotent: writes summary + closes board) ---
 echo "[ceremony-run] CLOSURE: $LEADER synthesizes summary + actions"
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
@@ -305,7 +377,7 @@ b["meeting_state"]="CLOSED"; b["closed_at"]=closed
 json.dump(b,open(p,"w"),indent=2)
 PY
 # ALSO persist the ceremony outcome to the LIVE operating board. Agents read
-# .agile_system/board.json as their shared source, so without this the meeting's
+# .agile_system/board.json as their source, so without this the meeting's
 # actions stay trapped in the immutable snapshot and never reach downstream
 # agents or the dashboard/PO. Keys are prefixed last_meeting_* to avoid clobbering
 # the task board. (The snapshot in .agile_system/meetings/ stays the audit copy.)
@@ -323,6 +395,34 @@ l["last_meeting"]=snap.split("/")[-1].replace("_board.json","")
 json.dump(l,open(live,"w"),indent=2)
 print("[ceremony-run] live board updated: last_meeting_actions=%d" % len(s.get("actions") or []))
 PY
+
+# ---- TASK-P1-01 EVENT_STORE AUDIT — single CEREMONY_CLOSED event (best-effort) ----
+# Non-blocking audit: append one immutable CEREMONY_CLOSED event per ceremony
+# close, carrying the live board task count. Guarded exactly like the sibling
+# hooks (node present and not in a dry-run), errors to the ceremony log only.
+if command -v node >/dev/null 2>&1 && [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
+  ( node - "$PROJECT" "$CEREM" <<'NODE' >>"$LOG" 2>&1 || true
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const ceremony = process.argv[3] || 'ceremony';
+let boardTaskCount = 0;
+try {
+  const b = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'));
+  boardTaskCount = (b.tasks || []).length;
+} catch (e) { /* board unreadable -> boardTaskCount stays 0 */ }
+try {
+  const { appendEvent } = require(path.join(root, 'src/engine/event-store.js'));
+  appendEvent('CEREMONY_CLOSED', ceremony, { boardTaskCount }, { baseDir: root })
+    .then(() => console.error('[ceremony-run] audit: CEREMONY_CLOSED event appended'))
+    .catch(e => console.error('[ceremony-run] audit skipped: ' + e.message));
+} catch (e) {
+  console.error('[ceremony-run] audit skipped: ' + e.message);
+}
+NODE
+  ) &
+fi
+
 ctx_append "$LEADER" "**[ceremony closed]** Summary: ${CLOSE}"
 
 # ---- phase 3.5: QA GATE — record verdict; on FAIL delegate back to developer ----
@@ -351,8 +451,23 @@ PY
   esac
 fi
 
+# ---- phase 3.7: AUTOMATED STATE SNAPSHOT — P1-03 (background, non-blocking) ----
+# After the ceremony closes (board writes done above), capture the workspace
+# state as an isolated git snapshot under refs/auto-snapshots/ WITHOUT moving
+# the branch pointer (git-snapshot.js uses write-tree/commit-tree only).
+# Runs in a background subshell; any failure is logged, never fatal to the
+# ceremony. Skipped in OPENCODE_DRY_RUN mode (no real state to snapshot).
+if command -v node >/dev/null 2>&1 && [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
+  (
+    cd "$PROJECT" || exit 0
+    node -e "require('./src/recovery/git-snapshot.js').createIsolatedSnapshot(process.argv[1])" "task-${CEREM}" >/dev/null 2>&1
+  ) &
+  echo "[ceremony-run] snapshot triggered (async): task-${CEREM} -> refs/auto-snapshots/"
+else
+  echo "[ceremony-run] snapshot skipped (node unavailable or dry-run — non-fatal)"
+fi
+
 # ---- phase 4: DISPATCH — each participant pulls info into own RAM --
-echo "[ceremony-run] DISPATCH: participants extract ceremony info into RAM"
 IFS='|' read -ra PARR <<< "$PARTICIPANTS"
 for AG in "${PARR[@]}"; do
   [ -z "$AG" ] && continue

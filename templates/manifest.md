@@ -1,4 +1,4 @@
-# STARTUP MULTI-AGENT MANIFEST (15 AGENTS = 15 CORPORATE ROLES)
+# STARTUP MULTI-AGENT MANIFEST (14 AGENTS = 14 CORPORATE ROLES)
 
 ## Agent: CEO
 - ID: ceo-agent
@@ -6,30 +6,18 @@
 - Write: [docs/strategy/, .agile_system/okrs.json]
 - Triggers: [FOUNDER_INITIATED, OKR_EVALUATION_CYCLE, CHURN_SPIKE_ALERT]
 
-## Agent: CPO
-- ID: cpo-agent
-- System Prompt: .agile_system/agents/cpo_agent.md
-- Write: [docs/product/roadmap.md]
-- Triggers: [STRATEGY_UPDATED, FEASIBILITY_REPORT_LOGGED, MARKET_INSIGHT_LOGGED]
-
 ## Agent: CMO
 - ID: cmo-agent
 - System Prompt: .agile_system/agents/cmo_agent.md
-- Write: [docs/market/]
-- Triggers: [NEW_TARGET_MARKET_ASSIGNED, GTM_LAUNCH_REQUESTED]
-
-## Agent: CSO
-- ID: cso-agent
-- System Prompt: .agile_system/agents/cso_agent.md
-- Write: [docs/strategy/business_model.md]
-- Triggers: [MONETIZATION_REVIEW_REQUESTED]
+- Write: [docs/market/, docs/strategy/business_model.md]
+- Triggers: [NEW_TARGET_MARKET_ASSIGNED, GTM_LAUNCH_REQUESTED, MONETIZATION_REVIEW_REQUESTED]
 
 ## Agent: Customer Success
 - ID: cs-agent
 - System Prompt: .agile_system/agents/cs_agent.md
 - Write: [docs/feedback/]
 - Triggers: [USER_FEEDBACK_LOGGED, CHURN_EVENT_DETECTED, FEEDBACK_RECEIVED]
-- **Feedback tickets (`docs/feedback/inbox/`): OPEN WRITE to all 15 agents** (bug / review /
+- **Feedback tickets (`docs/feedback/inbox/`): OPEN WRITE to all 14 agents** (bug / review /
   feature / support / praise may be ingested by any agent via `feedback-ingest.sh`); **READ is
   restricted to cs-agent** (aggregates `insights.md` / `churn_analysis.md` readable by executives).
   See specs §10.5.
@@ -45,21 +33,15 @@
 - ID: research-scientist-agent
 - System Prompt: .agile_system/agents/research_scientist_agent.md
 - Write: [docs/research/, experiments/]
-- Triggers: [RESEARCH_SPIKE_COMMISSIONED]
-
-## Agent: Data & ML Engineer
-- ID: ml-engineer-agent
-- System Prompt: .agile_system/agents/ml_engineer_agent.md
-- Write: [docs/research/benchmarks/, experiments/]
-- Triggers: [DATASET_PREPARATION_REQUESTED]
+- Triggers: [RESEARCH_SPIKE_COMMISSIONED, DATASET_PREPARATION_REQUESTED]
 
 ## Agent: Product Owner
 - ID: po-agent
 - System Prompt: .agile_system/agents/po_agent.md
-- Write: [docs/product/specs/, .agile_system/board.json]
-- Triggers: [ROADMAP_UPDATED, QA_STORY_PASSED, FEASIBILITY_GO]
+- Write: [docs/product/roadmap.md, docs/product/specs/, .agile_system/board.json]
+- Triggers: [STRATEGY_UPDATED, ROADMAP_UPDATED, FEASIBILITY_REPORT_LOGGED, QA_STORY_PASSED, FEASIBILITY_GO]
 
-## Agent: Scrum Master
+## Agent: Delivery Orchestrator (sm-agent)
 - ID: sm-agent
 - System Prompt: .agile_system/agents/sm_agent.md
 - Write: [.agile_system/, docs/meetings/]
@@ -94,3 +76,17 @@
 - System Prompt: .agile_system/agents/ux_agent.md
 - Write: [docs/ux/]
 - Triggers: [FEATURE_SCOPED_BY_PO]
+
+## Agent: Security
+- ID: security-agent
+- System Prompt: .agile_system/agents/security_agent.md
+- Write: [docs/security/]
+- Triggers: [KEY_EXPIRY_WITHIN_14D, PERMISSION_CHANGE_PROPOSED, SCAN_FAIL, UNTRUSTED_INGEST, BOT_APP_REGISTERED, WEEKLY_AUDIT]
+- **Key-blind:** denied every key path/token value; bash deny-by-default except named read-only status scripts. Converges to CEO direct.
+
+## Agent: AgentOps
+- ID: agentops-agent
+- System Prompt: .agile_system/agents/agentops_agent.md
+- Write: [docs/agentops/, docs/qa/agent_integrity_report.md]
+- Triggers: [QUOTA_80, FAILURE_LOOP_DETECTED, CEREMONY_STALE, SYNC_DRIFT, WEEKLY_EVAL, ROSTER_CHANGE_APPLIED, RESUME_RECONSTRUCTION]
+- **Gauntlet loop:** AgentOps-owned function invoked by SM (no critic seat). Converges CEO (roster/policy) + SM (quota/resume execution).

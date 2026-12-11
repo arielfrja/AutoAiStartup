@@ -4,11 +4,11 @@ Owned by: **cs-agent** (Customer Success). Triggered by: `FEEDBACK_RECEIVED`, `U
 
 ## 0. Permission model (open-write tickets, read-restricted folder)
 
-- **`docs/feedback/inbox/` (tickets): open WRITE for all 15 agents** — any agent may append a
+- **`docs/feedback/inbox/` (tickets): open WRITE for all 14 agents** — any agent may append a
   ticket via `feedback-ingest.sh`. Only the **CS agent** may READ the tickets folder; raw tickets
   are not readable by other roles (enforced by the runner per `specs.md` §5).
 - **Aggregates** (`docs/feedback/insights.md`, `docs/feedback/churn_analysis.md`): readable by
-  executives (CEO/CPO/CMO/CSO) + CS for decision support.
+  executives (CEO/CMO/CS) for decision support.
 
 ## 1. Intake (how feedback enters the enterprise)
 
@@ -42,7 +42,7 @@ After ingestion, cs-agent:
 - Negative reviews / drop-off events append to `docs/feedback/churn_analysis.md` (root-cause analysis).
 - Recurring pain points trigger `CHURN_SPIKE_ALERT` → CEO reviews OKRs (telemetry `feedback_received`,
   `retention_rate`).
-- High-signal feature requests flow into the CPO roadmap (PHASE 3).
+- High-signal feature requests flow into the PO roadmap (PHASE 3).
 
 ## 4. Quality bar
 

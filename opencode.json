@@ -1,0 +1,115 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Agile Team Agents — orchestrators with task delegation permissions
+  "agent": {
+    // CEO: primary orchestrator — strategic layer delegation
+    "ceo-agent": {
+      "mode": "primary",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "edit": {
+          "*": "deny",
+          "docs/strategy/**": "allow",
+          "docs/strategy/user_intent_raw.md": "deny",
+          ".agile_system/okrs.json": "allow",
+          ".agile_system/agent_workspaces/ceo_agent/**": "allow"
+        },
+        "bash": "deny",
+        "webfetch": "allow",
+        "websearch": "allow",
+        "task": {
+          "po-agent": "allow",
+          "cmo-agent": "allow",
+          "cs-agent": "allow",
+          "security-agent": "allow",
+          "agentops-agent": "allow"
+        }
+      }
+    },
+    // Delivery Orchestrator (sm-agent): primary orchestrator — delegates to all roles (executive + delivery + fleet); invokes the AgentOps-owned Gauntlet function, never a critic seat
+    "sm-agent": {
+      "mode": "primary",
+      "temperature": 0.1,
+      "permission": {
+        "read": "allow",
+        "edit": {
+          "*": "deny",
+          ".agile_system/**": "allow",
+          "docs/meetings/**": "allow"
+        },
+        "bash": "deny",
+        "task": {
+          "ceo-agent": "allow",
+          "cmo-agent": "allow",
+          "cs-agent": "allow",
+          "po-agent": "allow",
+          "ux-agent": "allow",
+          "tech-lead-agent": "allow",
+          "dev-agent": "allow",
+          "qa-agent": "allow",
+          "devops-agent": "allow",
+          "security-agent": "allow",
+          "agentops-agent": "allow"
+        }
+      }
+    },
+    // Product Owner: primary — owns roadmap + stories; can delegate UX, feasibility and research spikes
+    "po-agent": {
+      "mode": "primary",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "edit": {
+          "*": "deny",
+          "docs/product/roadmap.md": "allow",
+          "docs/product/specs/**": "allow",
+          ".agile_system/board.json": "allow",
+          ".agile_system/agent_workspaces/po_agent/**": "allow"
+        },
+        "bash": "deny",
+        "webfetch": "allow",
+        "websearch": "allow",
+        "task": {
+          "ux-agent": "allow",
+          "tech-lead-agent": "allow",
+          "chief-scientist-agent": "allow"
+        }
+      }
+    },
+    // Tech Lead: primary — can delegate dev, QA, DevOps tasks
+    "tech-lead-agent": {
+      "mode": "primary",
+      "temperature": 0.1,
+      "permission": {
+        "read": "allow",
+        "edit": {
+          "*": "deny",
+          "docs/architecture/**": "allow",
+          "src/**": "allow",
+          ".agile_system/board.json": "allow",
+          ".agile_system/agent_workspaces/tech_lead_agent/**": "allow"
+        },
+        "bash": {
+          "*": "deny",
+          "git *": "allow"
+        },
+        "task": {
+          "dev-agent": "allow",
+          "qa-agent": "ask",
+          "devops-agent": "ask"
+        }
+      }
+    },
+    // Non-orchestrator subagents (mode inherited from their .md files)
+    "cmo-agent": { "mode": "subagent" },
+    "cs-agent": { "mode": "subagent" },
+    "dev-agent": { "mode": "subagent" },
+    "qa-agent": { "mode": "subagent" },
+    "devops-agent": { "mode": "subagent" },
+    "ux-agent": { "mode": "subagent" },
+    "security-agent": { "mode": "subagent" },
+    "agentops-agent": { "mode": "subagent" }
+  }
+}
