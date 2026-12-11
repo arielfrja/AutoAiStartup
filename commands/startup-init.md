@@ -72,6 +72,7 @@ The plugin ships templates in its own `templates/` directory. Copy each template
 - `.agile_system/schedule.json`           ← copy `templates/schedule.json` (includes `research_spike_review` cadence; `active_agents: []` = full 14-agent catalog — set a core subset, e.g. dogfood core 11, to run fewer agents per ceremony)
 - `.agile_system/ceremony_state.json`     ← copy `templates/ceremony_state.json`
 - `.agile_system/system_snapshot.json`    ← copy `templates/system_snapshot.json`
+- `.agile_system/estimation_calibration.json` ← copy `templates/estimation_calibration.json` (v2 seed; recomputed by `scripts/estimation-calibrate.js`)
 - `.agile_system/manifest.md`             ← copy `templates/manifest.md` (14 agents)
 
 ### Instance config (GitHub transport, specs §12.2) — framework vs instance

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "_framework_note": "TEMPLATE (framework repo) — /startup-init copies this into the TARGET repo as .agile_system/github-project.json and replaces placeholders. Values repo/project.owner below are PLACEHOLDERS, not a real instance. Instance resolution order: specs.md S12.2.",
+  "_framework_note": "TEMPLATE (framework repo) \u2014 /startup-init copies this into the TARGET repo as .agile_system/github-project.json and replaces placeholders. Values repo/project.owner below are PLACEHOLDERS, not a real instance. Instance resolution order: specs.md S12.2.",
   "_example_instance_0": {
     "note": "EXAMPLE ONLY (dogfood instance #0: the framework repo maintaining itself). Never sync to these values unless the instance config explicitly resolves to them.",
     "repo": "arielfrja/AutoAiStartup",
@@ -8,7 +8,7 @@
       "owner": "arielfrja",
       "owner_type": "user",
       "number": null,
-      "title": "AutoAiStartup — Autonomous Enterprise Board"
+      "title": "AutoAiStartup \u2014 Autonomous Enterprise Board"
     }
   },
   "tool": "github-projects-v2",
@@ -17,7 +17,7 @@
     "owner": "{{TARGET_REPO_OWNER}}",
     "owner_type": "user",
     "number": null,
-    "title": "AutoAiStartup — Autonomous Enterprise Board",
+    "title": "AutoAiStartup \u2014 Autonomous Enterprise Board",
     "fields": {
       "status": "Status",
       "priority": "Priority",
@@ -100,18 +100,18 @@
     "note": "GitHub Iteration fields are configured on the project (start date + duration, created in UI or via updateProjectV2Field). The sync script never invents iteration IDs; in apply mode it only assigns an iteration option that already exists on the project."
   },
   "identity": {
-    "model": "two-layer: transport identity (1 credential) vs agent identity (14 logical actors) — specs.md S12.6/S12.7",
+    "model": "two-layer: transport identity (1 credential) vs agent identity (14 logical actors) \u2014 specs.md S12.6/S12.7",
     "transport": {
       "recommended_option": "O2-machine-account (DECIDED by PO Gate 2 pick 2026-12-10; Option D local deferred-future)",
-      "transport_account": "<PO-created machine account username — fill at signup; patterns: autoai-startup / arielfrja-autoai / autoaistartup-bot — availability TBD by PO, do not assert free>",
+      "transport_account": "<PO-created machine account username \u2014 fill at signup; patterns: autoai-startup / arielfrja-autoai / autoaistartup-bot \u2014 availability TBD by PO, do not assert free>",
       "token": "classic PAT minted ON the machine account, scopes repo+project only, expiry <=90d, injected via GH_TOKEN env, never committed. Classic is REQUIRED: official fine-grained PAT limitations exclude repository-collaborator contributions and user-owned Projects (docs.github.com, checked 2026-12-10). Blast radius = machine account's reach only (this repo as collaborator).",
       "project_topology": "(a) Project owned by PO user arielfrja (PO click-creates empty project), machine account invited as project collaborator Write; PO retains admin/ownership. See specs S12.6 + docs/strategy/gate2_o2_runbook.md",
       "chosen_by_po": "O2 (Gate 2, 2026-12-10)"
     },
     "attribution": {
       "agent_field": "Agent (Project field) + agent:<id> label",
-      "comment_signature": "— {agent} · AutoAiStartup",
-      "issue_body_signature": "— {agent} · AutoAiStartup",
+      "comment_signature": "\u2014 {agent} \u00b7 AutoAiStartup",
+      "issue_body_signature": "\u2014 {agent} \u00b7 AutoAiStartup",
       "commit_author_name": "{agent} (AutoAi)",
       "commit_trailers": [
         "Agent: {agent}",
@@ -123,7 +123,7 @@
       "detailed_audit": ".agile_system/agent_workspaces/<agent>/context.md + docs/meetings/"
     },
     "agent_apps": {
-      "_note": "Per-agent GitHub Apps (target identity architecture, PO 2026-12-11): one app per agent, pilot trio first. Apps = code/issue/PR/review identity; O2 machine PAT = Project-board transport ONLY (apps have no user-Projects permission). Keys live OUTSIDE repos (~/.config/autoai/github-apps/<agent>.pem, chmod 600, PO-placed). Matrix: templates/github-apps-matrix.json; design: docs/strategy/github-apps-per-agent.md. Example entry shape for dev-agent — copy per agent as apps land:",
+      "_note": "Per-agent GitHub Apps (target identity architecture, PO 2026-12-11): one app per agent, pilot trio first. Apps = code/issue/PR/review identity; O2 machine PAT = Project-board transport ONLY (apps have no user-Projects permission). Keys live OUTSIDE repos (~/.config/autoai/github-apps/<agent>.pem, chmod 600, PO-placed). Matrix: templates/github-apps-matrix.json; design: docs/strategy/github-apps-per-agent.md. Example entry shape for dev-agent \u2014 copy per agent as apps land:",
       "dev-agent": {
         "app_slug": "autoai-dev-agent",
         "app_id": null,
@@ -149,7 +149,8 @@
   },
   "notes": {
     "source_of_truth": "After PO Gate-2 approval and Phase 1 apply, GitHub Issues + Projects v2 Status field are the task SOT. .agile_system/board.json becomes a generated read-only mirror/cache for offline ceremony runs (see specs.md S12.3).",
-    "scope_required": "O2 transport token = classic PAT on the MACHINE account with scopes repo+project (see identity.transport.token). The PO personal token (current device scopes: gist, read:org, repo, workflow — no project) is NOT used by agents and NOT widened. Before --apply the adapter verifies GH_TOKEN identity + 'project' scope via gh auth status.",
-    "agents_are_not_github_users": "Agent identity is carried by the Agent project field + agent:<id> label, enforced by the adapter/runner. GitHub assignees are NOT used for the 14 agents."
+    "scope_required": "O2 transport token = classic PAT on the MACHINE account with scopes repo+project (see identity.transport.token). The PO personal token (current device scopes: gist, read:org, repo, workflow \u2014 no project) is NOT used by agents and NOT widened. Before --apply the adapter verifies GH_TOKEN identity + 'project' scope via gh auth status.",
+    "agents_are_not_github_users": "Agent identity is carried by the Agent project field + agent:<id> label, enforced by the adapter/runner. GitHub assignees are NOT used for the 14 agents.",
+    "estimate_retry_transport": "T1 PR-2 (Q5 bidirectional): board estimate_h (fallback story_points) \u2192 GitHub Estimate numberValue on apply (only finite numbers; null leaves GitHub untouched); board retry_count \u2192 Retry likewise. Pull reads numberValues and backfills board fields ONLY when board value is null/absent \u2014 board-set values always win."
   }
 }
