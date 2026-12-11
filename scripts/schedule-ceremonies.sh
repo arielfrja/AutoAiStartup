@@ -38,7 +38,7 @@ schedule() {
 #!/data/data/com.termux/files/usr/bin/bash
 bash "$CEREMONY" "$PROJECT" start "$name"
 if command -v timeout >/dev/null 2>&1; then
-  timeout 90 bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
+  timeout 2400 bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
 else
   bash "$SCRIPT_DIR/ceremony-run.sh" "$PROJECT" "$name" || true
 fi
@@ -49,6 +49,16 @@ EOF
   echo "scheduled $name every ${period_ms} ms (job $id)"
 }
 
+# NOTE (TASK-C7-15): job 3004 (update_check, 24h) is intentionally NOT
+# registered here. Its wrapper (.agile_system/ceremonies/update_check.sh,
+# runtime-generated/hand-kept, running check-updates.sh --apply) pre-exists
+# the script and is outside the generated-wrapper set, so it is LEFT AS-IS:
+# re-arming 3004 is a manual registration of that existing wrapper
+# (termux-job-scheduler --job-id 3004 --script <wrapper> --period-ms
+# 86400000 --persisted true), not a regeneration by this script. Wrapper
+# timeout above is 2400s (the pre-rearm budget): the runner budget is
+# 120s/agent with retries across participants, so the old 90s wrapper cut
+# a live ceremony off mid-flight before any agent could reply.
 schedule micro_sync 3600000 3001
 schedule sprint_cycle 28800000 3002
 schedule exec_review 86400000 3003
