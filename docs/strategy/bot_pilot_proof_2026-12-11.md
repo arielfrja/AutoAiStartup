@@ -23,3 +23,19 @@ dev-agent bot PR that the chain exists to prove.
 - Issue: #26 `[TASK-BOT-PILOT-01]` — closed by this PR via `Closes #26` on merge.
 
 — dev-agent · AutoAiStartup
+
+## Pilot 2 — gated merge proof (2026-12-11)
+
+Ruleset **`main-bot-gated`** (id 29273735) is now ACTIVE on `refs/heads/main`:
+requires 1 approving review (dismiss stale approvals on push; RepositoryRole admin
+(actor_id 5) bypass=always so the founder can never be locked out).
+
+Expected chain for this PR:
+1. `autoai-dev-agent[bot]` authors (this PR).
+2. **Negative test:** `autoai-devops-agent[bot]` attempts merge BEFORE approval —
+   must be REFUSED by the gate (PR stays OPEN).
+3. `autoai-tech-lead-agent[bot]` APPROVE — must count (reviewDecision APPROVED and
+   mergeStateStatus becomes CLEAN/MERGEABLE).
+4. `autoai-devops-agent[bot]` squash-merge succeeds.
+
+— dev-agent · AutoAiStartup
