@@ -430,9 +430,15 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
       for (const w of numberFieldWrites(t, mapping.project.fields)) {
         const nf = fields[w.field];
         if (!nf) continue;
-        gh(['api', 'graphql', '-f',
-          `query=mutation($p:ID!,$i:ID!,$f:ID!,$v:Float!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{number:$v}}){ projectV2Item { id } } }`,
-          '-f', `p=${project.id}`, '-f', `i=${itemId}`, '-f', `f=${nf.id}`, '-F', `v=${w.value}`]);
+        // gh -F float typing rejects fractional values (0.5) live-verified —
+        // send variables via --input JSON payload instead (exact numberValue).
+        const payloadPath = path.join(projectRoot, '.agile_system', `.num-${t.autoai_id}-${w.key}.json`);
+        fs.writeFileSync(payloadPath, JSON.stringify({
+          query: 'mutation($p:ID!,$i:ID!,$f:ID!,$v:Float!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{number:$v}}){ projectV2Item { id } } }',
+          variables: { p: project.id, i: itemId, f: nf.id, v: w.value }
+        }));
+        try { gh(['api', 'graphql', '--input', payloadPath]); }
+        finally { fs.rmSync(payloadPath, { force: true }); }
       }
       // Audit preservation: emit TASK_STATUS_UPDATED iff this status differs from
       // the last recorded transition (idempotent; warn-only on append failure).
