@@ -431,7 +431,7 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
         const nf = fields[w.field];
         if (!nf) continue;
         gh(['api', 'graphql', '-f',
-          `query=mutation($p:ID!,$i:ID!,$f:ID!,$v:Float!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{numberValue:$v}}){ projectV2Item { id } } }`,
+          `query=mutation($p:ID!,$i:ID!,$f:ID!,$v:Float!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{number:$v}}){ projectV2Item { id } } }`,
           '-f', `p=${project.id}`, '-f', `i=${itemId}`, '-f', `f=${nf.id}`, '-F', `v=${w.value}`]);
       }
       // Audit preservation: emit TASK_STATUS_UPDATED iff this status differs from

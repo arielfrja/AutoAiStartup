@@ -129,7 +129,7 @@ console.log('[11] Estimate/Retry number transport (PR-2, Q5 bidirectional)');
   const mappedNull = mapTask({ id: 'T-NULL', title: 'x', type: 'task', state: 'BACKLOG', assignee: 'dev-agent', priority: 'low' }, mapping);
   ok('null/absent values produce NO writes (never zero-out)', numberFieldWrites(mappedNull, fields).length === 0);
   const src = fs.readFileSync(path.join(ROOT, 'scripts/github-project-sync.js'), 'utf8');
-  ok('apply uses numberValue mutation + Float variable', src.includes('numberValue:$v') && src.includes('$v:Float!'));
+  ok('apply uses number mutation + Float variable (live-verified key: number)', src.includes('value:{number:$v}') && src.includes('$v:Float!'));
   ok('pull reads ProjectV2ItemFieldNumberValue', src.includes('ProjectV2ItemFieldNumberValue'));
   const boardFix = { tasks: [
     { id: 'B-1', state: 'CLOSED', estimate_h: null, retry_count: 3 },
