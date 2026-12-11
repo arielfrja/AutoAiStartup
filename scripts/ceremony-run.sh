@@ -437,6 +437,12 @@ if [ -n "$_eh_lib" ]; then
   estimation_close_hook "$CEREM" "$PROJECT" "$LOG" || true
 fi
 
+# ---- T3 WORKLOAD CONTINUITY (warn-only, never fails ceremony) ----
+if [ -f "$PROJECT/scripts/workload-continuity.js" ] && command -v node >/dev/null 2>&1; then
+  node "$PROJECT/scripts/workload-continuity.js" --project-root "$PROJECT" >>"$LOG" 2>&1 \
+    || echo "[workload] WARN workload-continuity failed (warn-only, ceremony continues)" >>"$LOG"
+fi
+
 ctx_append "$LEADER" "**[ceremony closed]** Summary: ${CLOSE}"
 
 # ---- phase 3.5: QA GATE — record verdict; on FAIL delegate back to developer ----

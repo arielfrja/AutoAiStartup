@@ -101,6 +101,9 @@ When all tasks in a sprint reach CLOSED, run a **smoothing pass**:
 2. Fix integration seams without redesigning individual pieces
 3. Track loop counts per task in `telemetry.json` for retrospective analysis
 
+### Workload continuity (T3)
+- At sprint_cycle/exec_review close, run `scripts/workload-continuity.js` (ceremony hook does this warn-only): any STARVED role gets queued work before the ceremony closes — pull from ROADMAP epics, break epics down (PO assist), or mine feedback inbox/insights. AgentOps watches the starvation trend.
+
 ### Estimation close-out (T1)
 - At every ceremony close, ensure `estimation-calibrate.js record-close` has run for tasks closed during the ceremony (the ceremony-run hook does this best-effort/warn-only — SM checks failures in the ceremony log, never blocks close-out on them; specs §9.4).
 - At exec_review, run `estimation-calibrate.js recompute` and include the `report` factor table with AgentOps (specs §6.2).
