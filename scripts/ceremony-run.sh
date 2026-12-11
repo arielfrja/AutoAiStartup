@@ -423,6 +423,20 @@ NODE
   ) &
 fi
 
+# ---- T1 PR-3 ESTIMATION CLOSE HOOK (warn-only, never fails ceremony) ----
+# Source the hook lib (sibling of this script, else project copy); it derives
+# tasks closed during this ceremony from the TASK_STATUS_UPDATED ledger since
+# ceremony_state.started_at and runs estimation-calibrate record-close per id
+# (exec_review also recompute + report → docs/qa/estimation_report.md).
+_eh_lib=""
+for _eh_try in "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/estimation-hook.sh" "$PROJECT/scripts/lib/estimation-hook.sh"; do
+  if [ -f "$_eh_try" ]; then _eh_lib="$_eh_try"; break; fi
+done
+if [ -n "$_eh_lib" ]; then
+  . "$_eh_lib"
+  estimation_close_hook "$CEREM" "$PROJECT" "$LOG" || true
+fi
+
 ctx_append "$LEADER" "**[ceremony closed]** Summary: ${CLOSE}"
 
 # ---- phase 3.5: QA GATE — record verdict; on FAIL delegate back to developer ----

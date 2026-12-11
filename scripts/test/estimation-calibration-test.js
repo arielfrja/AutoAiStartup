@@ -128,5 +128,45 @@ console.log('[7] CLI record-close + report + recompute (temp fixture project)');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
+console.log('[8] ceremony hook seam: closed-in-ceremony ids, warn-only, exec_review wiring');
+{
+  const proj = fs.mkdtempSync(path.join(ROOT, '.agile_system', '.cal-hook-'));
+  try {
+    fs.mkdirSync(path.join(proj, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(proj, '.agile_system', 'events'), { recursive: true });
+    const calls = path.join(proj, 'calls.log');
+    fs.writeFileSync(path.join(proj, 'scripts', 'estimation-calibrate.js'),
+      '#!/usr/bin/env node\nconst fs=require("fs");\nfs.appendFileSync(process.env.STUB_CALLS, process.argv.slice(2).join(" ") + "\\n");\n' +
+      'if (process.env.STUB_FAIL) process.exit(3);\nif (process.argv.includes("report")) console.log("REPORT-OUTPUT");\n');
+    fs.writeFileSync(path.join(proj, '.agile_system', 'ceremony_state.json'),
+      JSON.stringify({ status: 'IN_SESSION', started_at: '2026-12-11_1000' }));
+    const ev = (id, ts, task, to) => fs.writeFileSync(path.join(proj, '.agile_system', 'events', id + '.json'),
+      JSON.stringify({ eventType: 'TASK_STATUS_UPDATED', timestamp: ts, agentId: 'github-project-sync', payload: { taskId: task, from: null, to } }));
+    ev('e1', '2026-12-11T10:05:00.000Z', 'T-A', 'DEV_EXECUTION');
+    ev('e2', '2026-12-11T10:30:00.000Z', 'T-A', 'CLOSED');
+    ev('e3', '2026-12-11T10:20:00.000Z', 'T-B', 'DEV_EXECUTION');
+    ev('e4', '2026-12-11T09:00:00.000Z', 'T-C', 'CLOSED');
+    const lib = path.join(ROOT, 'scripts', 'lib', 'estimation-hook.sh');
+    const logf = path.join(proj, 'ceremony.log');
+    const runHook = (cerem, extraEnv = {}) => execFileSync('bash', ['-c',
+      `. "${lib}"; estimation_close_hook ${cerem} "${proj}" "${logf}"; echo HOOK_RC=$?`],
+      { encoding: 'utf8', env: { ...process.env, STUB_CALLS: calls, ...extraEnv } });
+    const out = runHook('micro_sync');
+    const recorded = fs.readFileSync(calls, 'utf8');
+    ok('hook returns 0', out.includes('HOOK_RC=0'));
+    ok('only in-ceremony CLOSED id recorded (T-A)', recorded.includes('record-close T-A') && !recorded.includes('T-B') && !recorded.includes('T-C'));
+    ok('micro_sync does not recompute/report', !recorded.includes('recompute'));
+    fs.writeFileSync(calls, '');
+    fs.writeFileSync(logf, '');
+    const out2 = runHook('micro_sync', { STUB_FAIL: '1' });
+    ok('stub failure is warn-only (rc 0 + WARN in log)', out2.includes('HOOK_RC=0') && fs.readFileSync(logf, 'utf8').includes('WARN record-close failed for T-A'));
+    fs.writeFileSync(calls, '');
+    runHook('exec_review');
+    const rec2 = fs.readFileSync(calls, 'utf8');
+    ok('exec_review calls recompute + report', rec2.includes('recompute') && rec2.includes('report'));
+    ok('exec_review writes docs/qa/estimation_report.md', fs.readFileSync(path.join(proj, 'docs', 'qa', 'estimation_report.md'), 'utf8').includes('REPORT-OUTPUT'));
+  } finally { fs.rmSync(proj, { recursive: true, force: true }); }
+}
+
 console.log(`\nRESULT: PASS=${pass} FAIL=0`);
 console.log('VERIFIED_PASS');

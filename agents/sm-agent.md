@@ -101,6 +101,10 @@ When all tasks in a sprint reach CLOSED, run a **smoothing pass**:
 2. Fix integration seams without redesigning individual pieces
 3. Track loop counts per task in `telemetry.json` for retrospective analysis
 
+### Estimation close-out (T1)
+- At every ceremony close, ensure `estimation-calibrate.js record-close` has run for tasks closed during the ceremony (the ceremony-run hook does this best-effort/warn-only — SM checks failures in the ceremony log, never blocks close-out on them; specs §9.4).
+- At exec_review, run `estimation-calibrate.js recompute` and include the `report` factor table with AgentOps (specs §6.2).
+
 ## OKR Review & Retrospective
 
 At `RETROSPECTIVE_AND_OKR_REVIEW` state (end of cycle):
