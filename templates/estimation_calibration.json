@@ -1,0 +1,18 @@
+{
+ "schema_version": 2,
+ "updated_at": null,
+ "min_samples": 3,
+ "clamp": [
+  0.25,
+  4
+ ],
+ "keys": {},
+ "by_type": {},
+ "by_agent": {},
+ "global": {
+  "sample_count": 0,
+  "sum_estimate_h": 0,
+  "sum_actual_h": 0,
+  "factor": null
+ }
+}

@@ -4,7 +4,7 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { canonicalStatus, canonicalPriority, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, parseAutoaiId, issueUrlLine } =
+const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills } =
   require('../github-project-sync.js');
 const { execFileSync: execSync } = require('child_process');
 
@@ -118,6 +118,38 @@ console.log('[10] apply issue-URL lines (created+updated) and dry-run absence');
   ok('apply path emits the line per task', src.includes('console.log(issueUrlLine(t.autoai_id, number, issueUrl, repo))'));
   const dryOut = execSync('node', [path.join(ROOT, 'scripts/github-project-sync.js'), '--project-root', ROOT], { encoding: 'utf8' });
   ok('dry-run emits NO issue: lines', !dryOut.split('\n').some(l => l.startsWith('issue:')));
+}
+
+console.log('[11] Estimate/Retry number transport (PR-2, Q5 bidirectional)');
+{
+  const fields = mapping.project.fields;
+  const mapped = mapTask({ id: 'T-NUM', title: 'x', type: 'task', state: 'CLOSED', assignee: 'dev-agent', priority: 'high', estimate_h: 4, retry_count: 2 }, mapping);
+  const ws = numberFieldWrites(mapped, fields);
+  ok('push-plan includes Estimate+Retry when finite', ws.length === 2 && ws[0].field === 'Estimate' && ws[0].value === 4 && ws[1].field === 'Retry' && ws[1].value === 2);
+  const mappedNull = mapTask({ id: 'T-NULL', title: 'x', type: 'task', state: 'BACKLOG', assignee: 'dev-agent', priority: 'low' }, mapping);
+  ok('null/absent values produce NO writes (never zero-out)', numberFieldWrites(mappedNull, fields).length === 0);
+  const src = fs.readFileSync(path.join(ROOT, 'scripts/github-project-sync.js'), 'utf8');
+  ok('apply uses numberValue mutation + Float variable', src.includes('numberValue:$v') && src.includes('$v:Float!'));
+  ok('pull reads ProjectV2ItemFieldNumberValue', src.includes('ProjectV2ItemFieldNumberValue'));
+  const boardFix = { tasks: [
+    { id: 'B-1', state: 'CLOSED', estimate_h: null, retry_count: 3 },
+    { id: 'B-2', state: 'CLOSED', estimate_h: 5 },
+    { id: 'B-3', state: 'CLOSED' }
+  ] };
+  const itemsFix = [
+    { taskId: 'B-1', status: 'CLOSED', estimate: 2.5, retry: 9 },
+    { taskId: 'B-2', status: 'CLOSED', estimate: 99, retry: 1 },
+    { taskId: 'B-3', status: 'CLOSED', estimate: null, retry: null },
+    { taskId: 'UNKNOWN', status: 'CLOSED', estimate: 1, retry: 1 }
+  ];
+  const bfs = planPullBackfills(boardFix, itemsFix);
+  ok('pull backfill: null-only (B-1 estimate fills, retry board-set wins; B-2 board-set wins; null GitHub ignored)',
+    bfs.length === 2 && bfs.some(b => b.taskId === 'B-1' && b.field === 'estimate_h' && b.to === 2.5) &&
+    bfs.some(b => b.taskId === 'B-2' && b.field === 'retry_count' && b.to === 1) &&
+    !bfs.some(b => b.taskId === 'B-1' && b.field === 'retry_count'));
+  // dry-run plan still carries values and writes nothing (no gh in dry-run path)
+  const planNow = buildPlan({ tasks: [{ id: 'T-NUM', title: 'x', type: 'task', state: 'CLOSED', assignee: 'dev-agent', priority: 'high', estimate_h: 4 }] }, mapping);
+  ok('buildPlan task carries estimate for push', planNow.tasks[0].estimate === 4);
 }
 
 console.log(`\nRESULT: PASS=${pass} FAIL=0`);

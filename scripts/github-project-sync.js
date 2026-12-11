@@ -120,7 +120,7 @@ function mapTask(task, mapping) {
     type: task.type || null,
     epic_id: task.epic_id || null,
     estimate,
-    retry_count: (typeof task.retry_count === 'number') ? task.retry_count : 0,
+    retry_count: (typeof task.retry_count === 'number') ? task.retry_count : null,
     labels,
     spec_file: task.spec_file || null,
     close: (mapping.issue.close_states || []).includes(status),
@@ -260,22 +260,61 @@ function planPullChanges(board, items) {
   return changes;
 }
 
+// Number-field transport (T1 PR-2, Q5): push board values when finite;
+// null/absent source values leave GitHub untouched (never zero-out).
+function numberFieldWrites(task, fields) {
+  const out = [];
+  const est = (task.estimate_h !== null && task.estimate_h !== undefined) ? task.estimate_h : task.estimate;
+  if (typeof est === 'number' && Number.isFinite(est)) out.push({ key: 'estimate', field: fields.estimate, value: est });
+  const retry = task.retry_count;
+  if (typeof retry === 'number' && Number.isFinite(retry)) out.push({ key: 'retry', field: fields.retry, value: retry });
+  return out;
+}
+
+// Pull backfill (Q5): GitHub Estimate/Retry fill board fields ONLY when the
+// board value is null/absent — a board-set value always wins.
+function planPullBackfills(board, items) {
+  const byId = new Map((board.tasks || []).map(t => [t.id, t]));
+  const out = [];
+  for (const it of items || []) {
+    const t = byId.get(it.taskId);
+    if (!t) continue;
+    if ((t.estimate_h === null || t.estimate_h === undefined) && typeof it.estimate === 'number' && Number.isFinite(it.estimate)) {
+      out.push({ taskId: it.taskId, field: 'estimate_h', to: it.estimate });
+    }
+    if ((t.retry_count === null || t.retry_count === undefined) && typeof it.retry === 'number' && Number.isFinite(it.retry)) {
+      out.push({ taskId: it.taskId, field: 'retry_count', to: it.retry });
+    }
+  }
+  return out;
+}
+
 function fetchProjectItems(mapping, projectNumber) {
   const ownerField = mapping.project.owner_type === 'organization' ? 'organization' : 'user';
-  const q = `query($login:String!,$number:Int!){ ${ownerField}(login:$login){ projectV2(number:$number){ items(first:100){ nodes{ id fieldValues(first:10){ nodes{ ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } } } content{ ... on Issue{ title body } } } } } } }`;
+  const q = `query($login:String!,$number:Int!){ ${ownerField}(login:$login){ projectV2(number:$number){ items(first:100){ nodes{ id fieldValues(first:10){ nodes{ ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } ... on ProjectV2ItemFieldNumberValue{ number field{ ... on ProjectV2FieldCommon{ name } } } } content{ ... on Issue{ title body } } } } } } }`;
   const out = gh(['api', 'graphql', '-f', `query=${q}`, '-f', `login=${mapping.project.owner}`, '-F', `number=${projectNumber}`]);
   const nodes = JSON.parse(out).data[ownerField].projectV2.items.nodes;
   const statusField = mapping.project.fields.status;
   return nodes.map(n => {
-    const sv = (n.fieldValues.nodes || []).find(v => v.field && v.field.name === statusField);
-    return { taskId: parseAutoaiId(n.content && n.content.body), status: sv ? sv.name : null, itemId: n.id };
+    const vals = n.fieldValues.nodes || [];
+    const sv = vals.find(v => v.field && v.field.name === statusField);
+    const num = fname => { const v = vals.find(v => v.field && v.field.name === fname); return (v && typeof v.number === 'number') ? v.number : null; };
+    return {
+      taskId: parseAutoaiId(n.content && n.content.body), status: sv ? sv.name : null, itemId: n.id,
+      estimate: num(mapping.project.fields.estimate), retry: num(mapping.project.fields.retry)
+    };
   }).filter(i => i.taskId);
 }
 
 function applyPull({ board, boardPath, projectRoot, mapping, projectNumber }) {
   const items = fetchProjectItems(mapping, projectNumber);
   const changes = planPullChanges(board, items);
-  if (!changes.length) return changes;
+  const backfills = planPullBackfills(board, items);
+  if (!changes.length && !backfills.length) return changes;
+  for (const bf of backfills) {
+    const t = board.tasks.find(x => x.id === bf.taskId);
+    if (t) { t[bf.field] = bf.to; console.log(`[pull] backfill ${bf.taskId} ${bf.field}=${bf.to} (board was null)`); }
+  }
   const ledger = loadStatusLedger(projectRoot);
   const now = new Date().toISOString();
   for (const ch of changes) {
@@ -388,6 +427,13 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
         fields[mapping.project.fields.priority]?.options[t.priority]);
       setField(itemId, mapping.project.fields.agent, 'singleSelectOptionId',
         fields[mapping.project.fields.agent]?.options[t.agent]);
+      for (const w of numberFieldWrites(t, mapping.project.fields)) {
+        const nf = fields[w.field];
+        if (!nf) continue;
+        gh(['api', 'graphql', '-f',
+          `query=mutation($p:ID!,$i:ID!,$f:ID!,$v:Float!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{numberValue:$v}}){ projectV2Item { id } } }`,
+          '-f', `p=${project.id}`, '-f', `i=${itemId}`, '-f', `f=${nf.id}`, '-F', `v=${w.value}`]);
+      }
       // Audit preservation: emit TASK_STATUS_UPDATED iff this status differs from
       // the last recorded transition (idempotent; warn-only on append failure).
       if (fields[mapping.project.fields.status]) {
@@ -459,6 +505,8 @@ function main(argv) {
       const items = fetchProjectItems(mapping, pn);
       const changes = planPullChanges(board, items);
       console.log(`[dry-run][pull] would change ${changes.length} task(s): ${changes.map(c => `${c.taskId}:${c.from}->${c.to}`).join(', ') || '(none)'}`);
+      const bfs = planPullBackfills(board, items);
+      console.log(`[dry-run][pull] would backfill ${bfs.length} field(s): ${bfs.map(b => `${b.taskId}.${b.field}=${b.to}`).join(', ') || '(none)'}`);
       console.log('[dry-run][pull] no board writes, no events emitted.');
       return 0;
     }
@@ -472,6 +520,10 @@ function main(argv) {
     console.log(`[dry-run] board=${path.relative(ROOT, boardPath)} tasks=${plan.counts.tasks} ` +
       `to_close=${plan.counts.to_close} open=${plan.counts.to_create_or_update}`);
     console.log(`[dry-run] by_status=${JSON.stringify(plan.counts.by_status)}`);
+    for (const t of plan.tasks) {
+      const ws = numberFieldWrites(t, mapping.project.fields);
+      if (ws.length) console.log(`[dry-run] number push: ${t.autoai_id} ${ws.map(w => `${w.field}=${w.value}`).join(' ')}`);
+    }
     if (plan.tasks[0]) {
       console.log('[dry-run] example op: ' +
         `gh issue create --repo ${plan.repo} --title "${plan.tasks[0].title}" --label ${plan.tasks[0].labels.join(',')}`);
@@ -519,4 +571,4 @@ if (require.main === module) {
   process.exit(main(process.argv));
 }
 
-module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine };
+module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine, numberFieldWrites, planPullBackfills };

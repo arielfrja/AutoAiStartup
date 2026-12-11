@@ -1,1 +1,38 @@
-{"columns": ["STRATEGY_DEFINITION", "MARKET_DISCOVERY", "RESEARCH_FEASIBILITY_SPIKE", "ROADMAP_BUILDING", "SPRINT_BACKLOG_REFINEMENT", "ARCHITECTURE_DESIGN", "DEV_EXECUTION", "CODE_REVIEW", "STAGING_DEPLOYMENT", "QA_AUTOMATION", "PRODUCT_ACCEPTANCE", "PRODUCTION_RELEASE", "GTM_LAUNCH", "CUSTOMER_FEEDBACK_COLLECTION", "RETROSPECTIVE_AND_OKR_REVIEW", "CLOSED"], "quality_bars": {"pass_condition": "", "reference_type": "test_suite|screenshot|benchmark|acceptance_criteria|feasibility_report", "reference_url": ""}, "sprint": {"deadline": "", "goal": "", "id": 0, "started": ""}, "tasks": []}
+{
+ "columns": [
+  "STRATEGY_DEFINITION",
+  "MARKET_DISCOVERY",
+  "RESEARCH_FEASIBILITY_SPIKE",
+  "ROADMAP_BUILDING",
+  "SPRINT_BACKLOG_REFINEMENT",
+  "ARCHITECTURE_DESIGN",
+  "DEV_EXECUTION",
+  "CODE_REVIEW",
+  "STAGING_DEPLOYMENT",
+  "QA_AUTOMATION",
+  "PRODUCT_ACCEPTANCE",
+  "PRODUCTION_RELEASE",
+  "GTM_LAUNCH",
+  "CUSTOMER_FEEDBACK_COLLECTION",
+  "RETROSPECTIVE_AND_OKR_REVIEW",
+  "CLOSED"
+ ],
+ "quality_bars": {
+  "pass_condition": "",
+  "reference_type": "test_suite|screenshot|benchmark|acceptance_criteria|feasibility_report",
+  "reference_url": ""
+ },
+ "sprint": {
+  "deadline": "",
+  "goal": "",
+  "id": 0,
+  "started": ""
+ },
+ "tasks": [],
+ "_task_fields": {
+  "estimate_h": "Float hours or null (optional; PO/SM set at refinement; sync pushes to GitHub Project Estimate number field)",
+  "actual_h": "Float hours or null \u2014 null until CLOSED; written only by estimation-calibrate record-close (ledger-derived wall-clock, CEO Q1)",
+  "in_progress_at": "ISO or null \u2014 legacy/reserved; derivation uses TASK_STATUS_UPDATED ledger timestamps, not this field",
+  "retry_count": "Integer failure-loop count (Deadlock Gate); sync pushes to GitHub Retry number field when present"
+ }
+}

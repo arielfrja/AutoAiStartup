@@ -202,8 +202,11 @@ All system states are maintained in strict, valid JSON files within `.agile_syst
   * `assigned_agent`: String subagent ID (e.g., "dev_agent").
   * `lock_marker`: Object containing `is_locked` (boolean), `locked_by` (agent ID), and `locked_at` (ISO timestamp).
   * `priority`: String (CRITICAL, HIGH, MEDIUM, LOW).
-  * `story_points`: Integer effort estimate.
-  * `retry_count`: Integer tracking consecutive failure loops (used for Deadlock Gate).
+  * `story_points`: Integer effort estimate (legacy fallback when `estimate_h` absent).
+  * `estimate_h`: Float hours or null (optional; PO/SM set at refinement; pushed to the GitHub Project `Estimate` number field by the sync adapter — PR-2).
+  * `actual_h`: Float hours or null (**null until CLOSED**; written only by `scripts/estimation-calibrate.js record-close`, deriving wall-clock hours from the first IN_PROGRESS-family → CLOSED `TASK_STATUS_UPDATED` ledger pair per CEO Q1 — no manual stamp).
+  * `in_progress_at`: ISO timestamp or null — legacy/reserved documentation only; actual_h derivation uses ledger timestamps (Q1), not this field.
+  * `retry_count`: Integer tracking consecutive failure loops (used for Deadlock Gate; pushed to the GitHub Project `Retry` number field when present).
   * `spec_file`: Path string to task specification (`docs/product/specs/task_1042.md`).
   * `created_at`: ISO timestamp string.
   * `updated_at`: ISO timestamp string.
@@ -424,7 +427,7 @@ Syncs execute asynchronously via Structured Data Exchange (JSON/MD file writes):
 
 * **Hourly Micro-Sync (Replaces Daily Standup):** Executed every 1 hour. Dev, Tech Lead, QA, DevOps, and SM update `.agile_system/board.json`, clear PR blockers, and verify staging builds.
 * **6-to-12-Hour Sprint Cycle:** Full AI Sprint loop. PO, UX, Tech Lead, Dev, QA, and SM close active sprint items, validate Acceptance Criteria, deploy builds, and launch the next Sprint.
-* **24-Hour Executive Board Review:** CEO, CMO, CS, Security, and AgentOps review `okrs.json`, recalibrate pricing/GTM strategies, process user feedback logs, and receive the fleet security/eval reports.
+* **24-Hour Executive Board Review:** CEO, CMO, CS, Security, and AgentOps review `okrs.json`, recalibrate pricing/GTM strategies, process user feedback logs, and receive the fleet security/eval reports. AgentOps runs `scripts/estimation-calibrate.js recompute` at the retrospective and includes the `report` factor table (per type|agent, fallback type→agent→global→1.0, clamp [0.25,4.0]) in the review log.
 
 ---
 
@@ -747,6 +750,7 @@ To deploy this multi-agent startup enterprise within tool runners like OpenCode,
 2. **Context Assembly Engine:** Configure the system runner to dynamically assemble and inject strictly the 5 Delta Context Files matching the target subagent's operational domain prior to every invocation.
 3. **Quota Monitor Hook:** Connect API usage tracking to execute the Safe Snapshot protocol automatically upon hitting the 95% quota threshold.
 4. **State Machine Loop:** Execute an interval loop for hourly Micro-Syncs and advance tasks through `workflows.json` as subagent skills signal stage completion in `.agile_system/board.json`.
+5. **Close Recording (calibration):** On every task transition to `CLOSED`, run `node scripts/estimation-calibrate.js record-close <task-id>` (best-effort/warn-only, mirroring the audit-event precedent): it derives `actual_h` wall-clock from the `TASK_STATUS_UPDATED` event ledger (or an explicit hours argument), stamps the board, and recomputes `.agile_system/estimation_calibration.json`. Idempotent — already-recorded tasks are no-ops; never backfilled (CEO Q1/Q2).
 
 ## 10. Customer Feedback Intake
 
