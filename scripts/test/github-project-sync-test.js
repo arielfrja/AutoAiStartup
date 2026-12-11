@@ -1,6 +1,16 @@
 #!/usr/bin/env node
 /* scripts/test/github-project-sync-test.js — Phase 1 adapter (dry-run) verification.
- * Run: node scripts/test/github-project-sync-test.js ; exits 0 + VERIFIED_PASS. */
+ * Run: node scripts/test/github-project-sync-test.js ; exits 0 + VERIFIED_PASS.
+ *
+ * Board source (fixture-portable, TASK-C7-06): the runtime board
+ * (.agile_system/board.json) is gitignored, so a fresh clone has none.
+ * Resolution order: $AUTOAI_TEST_PROJECT_ROOT (if set, board REQUIRED there) ->
+ * live repo root IF .agile_system/board.json exists (live mode, unchanged
+ * assertions) -> a temp fixture project root with a synthetic board + an SSOT
+ * copy (tracked .agile_system/github-project.json, else synthetic). The mode
+ * is printed at startup; all expectations are derived from the board under
+ * test, never from hardcoded runtime counts.
+ */
 'use strict';
 const assert = require('assert');
 const path = require('path');
@@ -10,18 +20,66 @@ const { execFileSync: execSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
 const fs = require('fs');
+const os = require('os');
 const mapping = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates/github-project-mapping.json'), 'utf8'));
-const liveBoard = JSON.parse(fs.readFileSync(path.join(ROOT, '.agile_system/board.json'), 'utf8'));
 const templateBoard = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates/board.json'), 'utf8'));
+
+// --- board-under-test resolution (live | env | fixture) ----------------------
+let fixtureRoot = null;
+function makeFixtureProjectRoot() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'github-sync-test-fixture-'));
+  fs.mkdirSync(path.join(root, '.agile_system'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.agile_system', 'board.json'), JSON.stringify({
+    columns: ['STRATEGY_DEFINITION', 'DEV_EXECUTION', 'QA_AUTOMATION', 'CLOSED'],
+    tasks: [
+      { id: 'FIX-01', title: 'Fixture: in-development task', type: 'task', state: 'IN_DEVELOPMENT', assignee: 'dev-agent', priority: 'high', estimate_h: 4, retry_count: 1, description: 'Synthetic fixture task (alias state).' },
+      { id: 'FIX-02', title: 'Fixture: closed task', type: 'feature', state: 'CLOSED', assignee: 'qa-agent', priority: 'normal', estimate_h: 2.5, retry_count: 0, description: 'Synthetic fixture task (close=true).' },
+      { id: 'FIX-03', title: 'Fixture: qa task', type: 'bug', state: 'QA_TESTING', assignee: 'tech-lead-agent', priority: 'low', estimate_h: null, description: 'Synthetic fixture task (alias state, no estimate).' },
+    ],
+  }, null, 1));
+  // SSOT: copy the tracked instance SSOT from the repo when present (it is
+  // committed, so it exists in a fresh clone); else a minimal synthetic SSOT.
+  const trackedSsot = path.join(ROOT, '.agile_system', 'github-project.json');
+  const fixtureSsot = path.join(root, '.agile_system', 'github-project.json');
+  if (fs.existsSync(trackedSsot)) {
+    fs.copyFileSync(trackedSsot, fixtureSsot);
+  } else {
+    fs.writeFileSync(fixtureSsot, JSON.stringify({
+      repo: 'acme/webapp',
+      project: { owner: 'acme', owner_type: 'organization', number: 7, title: 'Fixture Board' },
+      identity: { transport_account: 'autoai-startup' },
+    }, null, 1));
+  }
+  return root;
+}
+function resolveBoardRoot() {
+  const envRoot = process.env.AUTOAI_TEST_PROJECT_ROOT;
+  if (envRoot) {
+    const root = path.resolve(envRoot);
+    if (!fs.existsSync(path.join(root, '.agile_system', 'board.json'))) {
+      throw new Error(`AUTOAI_TEST_PROJECT_ROOT=${root} has no .agile_system/board.json — refusing to silently fall back to a fixture`);
+    }
+    return { mode: 'env', root };
+  }
+  if (fs.existsSync(path.join(ROOT, '.agile_system', 'board.json'))) return { mode: 'live', root: ROOT };
+  fixtureRoot = makeFixtureProjectRoot();
+  return { mode: 'fixture', root: fixtureRoot };
+}
+const { mode: boardMode, root: BOARD_ROOT } = resolveBoardRoot();
+console.log(`[mode] board source: ${boardMode} (${BOARD_ROOT})`);
+if (fixtureRoot) {
+  process.on('exit', () => { try { fs.rmSync(fixtureRoot, { recursive: true, force: true }); } catch (_) { /* best-effort */ } });
+}
+const liveBoard = JSON.parse(fs.readFileSync(path.join(BOARD_ROOT, '.agile_system/board.json'), 'utf8'));
 
 let pass = 0;
 const ok = (name, cond) => { assert.ok(cond, name); pass++; console.log(`  ✓ ${name}`); };
 
-console.log('[1] mapping validates against BOTH live and template boards');
-ok('live board: no validation errors', validateMapping(mapping, liveBoard).length === 0);
+console.log('[1] mapping validates against BOTH the board under test and the template board');
+ok(`${boardMode} board: no validation errors`, validateMapping(mapping, liveBoard).length === 0);
 ok('template board: no validation errors', validateMapping(mapping, templateBoard).length === 0);
 
-console.log('[2] every live column + every specs §3.1 status maps to a Status option');
+console.log('[2] every board-under-test column + every specs §3.1 status maps to a Status option');
 const opts = new Set(mapping.status_options);
 for (const c of liveBoard.columns) ok(`column ${c}`, opts.has(canonicalStatus(c, mapping)));
 for (const s of ['BACKLOG', 'RESEARCH_SPIKE', 'SPEC_REFINEMENT', 'ARCHITECTURE_DESIGN', 'IN_DEVELOPMENT',
@@ -35,9 +93,13 @@ ok('priority normal -> MEDIUM', canonicalPriority('normal', mapping) === 'MEDIUM
 ok('priority missing -> MEDIUM', canonicalPriority(undefined, mapping) === 'MEDIUM');
 ok('priority high -> HIGH', canonicalPriority('high', mapping) === 'HIGH');
 
-console.log('[4] plan over the live board (25 tasks at audit time)');
+console.log(`[4] plan over the ${boardMode} board (${liveBoard.tasks.length} tasks, derived)`);
 const plan = buildPlan(liveBoard, mapping);
 ok(`plan.tasks == board.tasks (${plan.counts.tasks})`, plan.counts.tasks === liveBoard.tasks.length);
+if (boardMode === 'fixture') {
+  const expectedClose = liveBoard.tasks.filter(t => canonicalStatus(t.state, mapping) === 'CLOSED').length;
+  ok(`fixture to_close == derived CLOSED count (${expectedClose})`, plan.counts.to_close === expectedClose && expectedClose >= 1);
+}
 ok('CLOSED tasks flagged close=true', plan.tasks.filter(t => t.close).length === plan.counts.to_close);
 ok('every task title carries [id] prefix', plan.tasks.every(t => t.title.startsWith(`[${t.autoai_id}] `)));
 ok('every body carries autoai_id marker (idempotent search key)',
@@ -89,7 +151,7 @@ ok('marker mid-line does not count', !bodyHasExactMarker('see autoai_id: X-1 for
 
 console.log('[9] TASK_STATUS_UPDATED preservation (event-store format, ledger idempotency, pull planning)');
 {
-  const tmp = fs.mkdtempSync(path.join(ROOT, '.agile_system', '.evt-test-'));
+  const tmp = fs.mkdtempSync(path.join(BOARD_ROOT, '.agile_system', '.evt-test-'));
   try {
     const ledger = loadStatusLedger(tmp);
     ok('transition null->IN_DEVELOPMENT emits', emitStatusEvent(tmp, 'T-1', null, 'IN_DEVELOPMENT', ledger) === true);
@@ -116,7 +178,7 @@ console.log('[10] apply issue-URL lines (created+updated) and dry-run absence');
   ok('updated/existing: constructs from SSOT repo when url absent', issueUrlLine('TASK-X', 7, null, 'acme/webapp') === 'issue: TASK-X #7 https://github.com/acme/webapp/issues/7');
   const src = fs.readFileSync(path.join(ROOT, 'scripts/github-project-sync.js'), 'utf8');
   ok('apply path emits the line per task', src.includes('console.log(issueUrlLine(t.autoai_id, number, issueUrl, repo))'));
-  const dryOut = execSync('node', [path.join(ROOT, 'scripts/github-project-sync.js'), '--project-root', ROOT], { encoding: 'utf8' });
+  const dryOut = execSync('node', [path.join(ROOT, 'scripts/github-project-sync.js'), '--project-root', BOARD_ROOT], { encoding: 'utf8' });
   ok('dry-run emits NO issue: lines', !dryOut.split('\n').some(l => l.startsWith('issue:')));
 }
 

@@ -2,7 +2,17 @@
 /* scripts/test/generate-mission-page-test.js — 3b mission-page generator verification.
  * Black-box: runs scripts/generate-mission-page.js against temp project-root
  * fixtures (no network) + the live repo read-only (output to a temp file).
- * Run: node scripts/test/generate-mission-page-test.js ; exits 0 + VERIFIED_PASS. */
+ * Run: node scripts/test/generate-mission-page-test.js ; exits 0 + VERIFIED_PASS.
+ *
+ * Section [8] board source (fixture-portable, TASK-C7-06): the runtime board
+ * (.agile_system/board.json) is gitignored, so a fresh clone has none and the
+ * generator exits 2 there. Resolution order: $AUTOAI_TEST_PROJECT_ROOT (if
+ * set, board REQUIRED there) -> live repo root IF .agile_system/board.json
+ * exists (live mode, unchanged assertions) -> a temp fixture project root
+ * (synthetic board/ceremony/telemetry/SSOT copy, agents/*.md stubs,
+ * agent_workspaces stubs, docs/meetings fixtures). The mode is printed;
+ * all counts are derived from that root's filesystem.
+ */
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
@@ -28,8 +38,21 @@ function writeJson(root, rel, obj) {
   fs.writeFileSync(p, JSON.stringify(obj, null, 1));
 }
 function meetingCountExpected(root) {
-  return fs.readdirSync(path.join(root, 'docs', 'meetings'))
-    .filter((n) => n.endsWith('.md') && n.includes('session')).length;
+  try {
+    return fs.readdirSync(path.join(root, 'docs', 'meetings'))
+      .filter((n) => n.endsWith('.md') && n.includes('session')).length;
+  } catch (_) { return 0; } // generator renders count 0 when the dir is absent
+}
+function workspaceCountExpected(root) {
+  try {
+    return fs.readdirSync(path.join(root, '.agile_system', 'agent_workspaces'), { withFileTypes: true })
+      .filter((e) => e.isDirectory()).length;
+  } catch (_) { return 0; }
+}
+function rosterCountExpected(root) {
+  try {
+    return fs.readdirSync(path.join(root, 'agents')).filter((n) => n.endsWith('.md')).length;
+  } catch (_) { return 0; }
 }
 function countOccurrences(haystack, needle) { return haystack.split(needle).length - 1; }
 
@@ -65,6 +88,64 @@ function makeFixture() {
   fs.writeFileSync(path.join(root, 'docs', 'meetings', '2026-04-01_<script>_session.md'), 'log\n');
   fs.writeFileSync(path.join(root, 'docs', 'meetings', 'notes.md'), 'not a session meeting\n');
   return root;
+}
+
+function makeSection8Fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mission-page-section8-'));
+  tmpRoots.push(root);
+  writeJson(root, '.agile_system/board.json', {
+    columns: ['TODO', 'DEV_EXECUTION', 'CLOSED'],
+    tasks: [
+      { id: 'LIVE-FIX-1', state: 'DEV_EXECUTION' },
+      { id: 'LIVE-FIX-2', state: 'CLOSED' },
+      { id: 'LIVE-FIX-3', state: 'CLOSED' },
+    ],
+  });
+  writeJson(root, '.agile_system/ceremony_state.json', {
+    status: 'IN_SESSION_FIXTURE_SECTION8', name: 'micro_sync', started_at: '2026-01-01_0000',
+    log: 'logs/ceremony.log', participants: ['dev-agent'],
+  });
+  writeJson(root, '.agile_system/telemetry.json', { current: { bugs: 0, feedback_received: 0 } });
+  // SSOT: copy the tracked instance SSOT from the repo when present (it is
+  // committed, so it exists in a fresh clone); else a minimal synthetic SSOT
+  // with an owner+number so exactly one external Project URL renders.
+  const trackedSsot = path.join(ROOT, '.agile_system', 'github-project.json');
+  const fixtureSsot = path.join(root, '.agile_system', 'github-project.json');
+  if (fs.existsSync(trackedSsot)) {
+    fs.mkdirSync(path.dirname(fixtureSsot), { recursive: true });
+    fs.copyFileSync(trackedSsot, fixtureSsot);
+  } else {
+    writeJson(root, '.agile_system/github-project.json', {
+      repo: 'acme/webapp',
+      project: { owner: 'acme', owner_type: 'organization', number: 7, title: 'Fixture Board' },
+      identity: { agent_apps: {} },
+    });
+  }
+  fs.mkdirSync(path.join(root, 'agents'), { recursive: true });
+  for (const a of ['dev-agent', 'qa-agent', 'ceo-agent']) {
+    fs.writeFileSync(path.join(root, 'agents', `${a}.md`), `# ${a}\n`);
+  }
+  fs.mkdirSync(path.join(root, '.agile_system', 'agent_workspaces', 'alpha_agent'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.agile_system', 'agent_workspaces', 'alpha_agent', 'context.md'), 'ram\n');
+  fs.mkdirSync(path.join(root, '.agile_system', 'agent_workspaces', 'beta_agent'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'docs', 'meetings'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'meetings', '2026-01-01_session.md'), 'log\n');
+  fs.writeFileSync(path.join(root, 'docs', 'meetings', '2026-01-02_session.md'), 'log\n');
+  fs.writeFileSync(path.join(root, 'docs', 'meetings', 'notes.md'), 'not a session meeting\n');
+  return root;
+}
+
+function resolveSection8Root() {
+  const envRoot = process.env.AUTOAI_TEST_PROJECT_ROOT;
+  if (envRoot) {
+    const root = path.resolve(envRoot);
+    if (!fs.existsSync(path.join(root, '.agile_system', 'board.json'))) {
+      throw new Error(`AUTOAI_TEST_PROJECT_ROOT=${root} has no .agile_system/board.json — refusing to silently fall back to a fixture`);
+    }
+    return { mode: 'env', root };
+  }
+  if (fs.existsSync(path.join(ROOT, '.agile_system', 'board.json'))) return { mode: 'live', root: ROOT };
+  return { mode: 'fixture', root: makeSection8Fixture() };
 }
 
 try {
@@ -149,27 +230,48 @@ try {
   ok('exit code 2', rNo.status === 2);
   ok('no mission.html written', !fs.existsSync(path.join(noBoard, 'dashboard', 'mission.html')));
 
-  console.log('[8] live repo: counts derived from the real filesystem (roster-proof, no hardcoded numbers)');
+  console.log('[8] live-or-fixture repo: counts derived from the filesystem (roster-proof, no hardcoded numbers)');
+  const { mode: section8Mode, root: section8Root } = resolveSection8Root();
+  console.log(`  [mode] section-8 source: ${section8Mode} (${section8Root})`);
   const liveOut = fs.mkdtempSync(path.join(os.tmpdir(), 'mission-page-live-'));
   tmpRoots.push(liveOut);
   const liveFile = path.join(liveOut, 'mission.html');
-  const rLive = runGen(ROOT, liveFile);
-  ok('live run exit 0', rLive.status === 0);
+  const rLive = runGen(section8Root, liveFile);
+  ok(`${section8Mode} run exit 0`, rLive.status === 0);
   const liveHtml = fs.readFileSync(liveFile, 'utf8');
-  const liveMeetings = meetingCountExpected(ROOT);
-  const liveWorkspaces = fs.readdirSync(path.join(ROOT, '.agile_system', 'agent_workspaces'), { withFileTypes: true })
-    .filter((e) => e.isDirectory()).length;
-  const liveRoster = fs.readdirSync(path.join(ROOT, 'agents')).filter((n) => n.endsWith('.md')).length;
-  ok(`live meetings count == ${liveMeetings}`,
+  ok('key sections present (ceremony/board/telemetry/meetings/roster + integrity)',
+    ['id="ceremony"', 'id="board"', 'id="telemetry"', 'id="meetings"', 'id="roster"', 'id="integrity"']
+      .every((s) => liveHtml.includes(s)));
+  const liveMeetings = meetingCountExpected(section8Root);
+  const liveWorkspaces = workspaceCountExpected(section8Root);
+  const liveRoster = rosterCountExpected(section8Root);
+  ok(`${section8Mode} meetings count == ${liveMeetings}`,
     liveHtml.includes(`Meetings count (docs/meetings/*session*.md): ${liveMeetings}`));
-  ok(`live workspace count == ${liveWorkspaces}`,
+  ok(`${section8Mode} workspace count == ${liveWorkspaces}`,
     liveHtml.includes(`Workspace count (.agile_system/agent_workspaces/ directories): ${liveWorkspaces}`));
-  ok(`live roster count == ${liveRoster} (derived from agents/, not hardcoded)`,
+  ok(`${section8Mode} roster count == ${liveRoster} (derived from agents/, not hardcoded)`,
     liveHtml.includes(`Roster count (agents/*.md): ${liveRoster}`));
-  const liveCeremony = JSON.parse(fs.readFileSync(path.join(ROOT, '.agile_system', 'ceremony_state.json'), 'utf8'));
-  ok('live ceremony status renders', liveHtml.includes(String(liveCeremony.status)));
-  ok('live page has exactly one external URL (Project anchor)', countOccurrences(liveHtml, 'https://') === 1);
-  ok('live page identifies as mission', /mission/i.test(liveHtml));
+  const ceremonyPath = path.join(section8Root, '.agile_system', 'ceremony_state.json');
+  if (fs.existsSync(ceremonyPath)) {
+    const liveCeremony = JSON.parse(fs.readFileSync(ceremonyPath, 'utf8'));
+    ok(`${section8Mode} ceremony status renders`, liveHtml.includes(String(liveCeremony.status)));
+  } else {
+    ok(`${section8Mode} ceremony unavailable when file absent`, liveHtml.includes('unavailable'));
+  }
+  // External-URL expectation derived from the SSOT at the target root: the
+  // generator emits the Project anchor iff SSOT has owner + positive number
+  // (1 in live/fixture modes where an SSOT is present, 0 without one).
+  let expectedHttps = 0;
+  const ssotPath = path.join(section8Root, '.agile_system', 'github-project.json');
+  if (fs.existsSync(ssotPath)) {
+    try {
+      const ssot = JSON.parse(fs.readFileSync(ssotPath, 'utf8'));
+      if (ssot.project && String(ssot.project.owner || '').trim() && Number(ssot.project.number) > 0) expectedHttps = 1;
+    } catch (_) { /* unreadable SSOT renders no Project anchor */ }
+  }
+  ok(`${section8Mode} page external URL count == ${expectedHttps} (derived from SSOT)`,
+    countOccurrences(liveHtml, 'https://') === expectedHttps);
+  ok(`${section8Mode} page identifies as mission`, /mission/i.test(liveHtml));
 } finally {
   for (const d of tmpRoots) {
     try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) { /* best-effort cleanup */ }
