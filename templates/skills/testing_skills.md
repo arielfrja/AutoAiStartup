@@ -14,7 +14,7 @@
 - Must satisfy the story's Given-When-Then acceptance criteria verbatim
 
 ## Sandbox Benchmarks (experiments/evaluations/)
-- Logs only (NOT tests) — produced by Research Scientist / ML Engineer during RESEARCH_FEASIBILITY_SPIKE
+- Logs only (NOT tests) — produced by the Research Scientist (Research Engineer) during RESEARCH_FEASIBILITY_SPIKE
 - Capture: latency p50/p95/p99, accuracy / F1, RAM, compute cost
 - Format: `experiments/evaluations/<spike_id>_run_<n>.json`
 - Summarize in `docs/research/benchmarks/latest.md`

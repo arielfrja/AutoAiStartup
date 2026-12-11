@@ -49,7 +49,7 @@
                         <span class="truncate">AI STARTUP</span>
                         <span class="text-[10px] md:text-xs px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/50 font-mono">v2.4</span>
                     </h1>
-                    <p class="text-[10px] text-slate-400 font-mono hidden sm:block">File System Direct Core</p>
+                    <p class="text-[10px] text-slate-400 font-mono hidden sm:block">HTTP + File System Core</p>
                 </div>
             </div>
 
@@ -66,10 +66,10 @@
                 <div class="flex flex-col w-20 md:w-36">
                     <div class="flex justify-between items-center text-[10px] md:text-xs font-mono mb-0.5">
                         <span class="text-slate-400 hidden sm:inline">Quota</span>
-                        <span :class="quotaUsage >= 95 ? 'text-rose-400 font-bold' : quotaUsage >= 80 ? 'text-amber-400' : 'text-cyan-400'">{{ quotaUsage }}%</span>
+                        <span :class="quotaUsage === null ? 'text-slate-500' : (quotaUsage >= 95 ? 'text-rose-400 font-bold' : quotaUsage >= 80 ? 'text-amber-400' : 'text-cyan-400')">{{ quotaUsage === null ? 'N/A' : quotaUsage + '%' }}</span>
                     </div>
                     <div class="w-full bg-slate-800 h-1.5 md:h-2 rounded-full overflow-hidden p-0.5 border border-slate-700/50">
-                        <div class="h-full rounded-full transition-all duration-500"
+                        <div v-if="quotaUsage !== null" class="h-full rounded-full transition-all duration-500"
                              :class="quotaUsage >= 95 ? 'bg-rose-500' : quotaUsage >= 80 ? 'bg-amber-500' : 'bg-gradient-to-r from-cyan-500 to-emerald-400'"
                              :style="{ width: quotaUsage + '%' }"></div>
                     </div>
@@ -111,26 +111,46 @@
             <!-- MAIN CONTENT AREA -->
             <main class="flex-1 overflow-y-auto custom-scrollbar p-3 md:p-6 w-full">
 
-                <!-- WORKSPACE PROMPT BANNER -->
-                <div v-if="!isWorkspaceConnected" class="glass-panel border-l-4 border-cyan-500 p-6 md:p-8 rounded-r-xl text-center max-w-xl mx-auto my-6 md:my-12 space-y-4">
+                <!-- WORKSPACE PROMPT BANNER (shown only while no board data is available) -->
+                <div v-if="!boardReady" class="glass-panel border-l-4 border-cyan-500 p-6 md:p-8 rounded-r-xl text-center max-w-xl mx-auto my-6 md:my-12 space-y-4">
                     <i class="fa-solid fa-folder-tree text-4xl md:text-5xl text-cyan-400"></i>
-                    <h2 class="text-lg md:text-xl font-bold text-white">Connect Local Workspace Directory</h2>
-                    <p class="text-xs text-slate-400">
-                        Connects directly to your local project folder via the browser File System Access API. Zero backend server required.
-                    </p>
-                    <button @click="connectWorkspace" class="w-full sm:w-auto px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs md:text-sm rounded-lg transition-colors">
-                        Select Framework Root Folder
+                    <h2 class="text-lg md:text-xl font-bold text-white">{{ isLoading ? 'Loading board…' : 'Control Tower' }}</h2>
+                    <p class="text-xs text-slate-400">{{ bannerText() }}</p>
+                    <button v-if="fsSupported()" @click="connectWorkspace" class="w-full sm:w-auto px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs md:text-sm rounded-lg transition-colors">
+                        Select Framework Root Folder (read/write)
                     </button>
+                    <p v-if="statusMsg" class="text-[10px] text-amber-400 font-mono">{{ statusMsg }}</p>
                 </div>
 
                 <!-- TAB 1: KANBAN BOARD MANAGEMENT (MOBILE TABBED VIEW) -->
-                <div v-if="isWorkspaceConnected && activeTab === 'kanban'" class="space-y-4">
+                <div v-if="boardReady && activeTab === 'kanban'" class="space-y-4">
+                    <!-- 3a DEPRECATION BANNER: GitHub Project is the source of truth; this board is a transition mirror until founder sign-off (3d) -->
+                    <div id="board-migration-banner" class="glass-panel border-l-4 border-amber-500 p-3 md:p-4 rounded-r-xl flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+                        <p class="text-xs md:text-sm text-slate-200">
+                            <i class="fa-solid fa-triangle-exclamation text-amber-400 mr-1.5"></i>
+                            <strong class="font-bold">Board migrated — GitHub Project is the source of truth</strong>
+                            <span class="block sm:inline text-slate-400 font-mono text-[10px] md:text-xs mt-0.5 sm:mt-0 sm:ml-2">This board is a transition mirror (`.agile_system/board.json`) and still works until sign-off; make board changes in GitHub.</span>
+                        </p>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <a v-if="projectUrl" id="project-link" :href="projectUrl" target="_blank" rel="noopener noreferrer" class="px-3 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center gap-1.5">
+                                <i class="fa-brands fa-github"></i> Open GitHub Project
+                            </a>
+                            <a href="mission.html" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-xs rounded-lg flex items-center justify-center gap-1.5 border border-slate-700">
+                                <i class="fa-solid fa-file-lines text-cyan-400"></i> Mission page (offline snapshot)
+                            </a>
+                        </div>
+                    </div>
                     <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
                         <div>
                             <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
                                 <i class="fa-solid fa-kanban text-cyan-400"></i> Agile Task Board
                             </h2>
                             <p class="text-[10px] md:text-xs text-slate-400 font-mono">Path: .agile_system/board.json</p>
+                            <span class="inline-flex items-center gap-1 mt-1 text-[9px] md:text-[10px] font-mono px-2 py-0.5 rounded-full border"
+                                  :class="dataSource === 'local' ? 'bg-emerald-950 border-emerald-800 text-emerald-400' : 'bg-cyan-950 border-cyan-800 text-cyan-400'">
+                                <i class="fa-solid" :class="dataSource === 'local' ? 'fa-folder-open' : 'fa-server'"></i>
+                                {{ sourceLabel() }}
+                            </span>
                         </div>
                         <button @click="openTaskModal(null)" class="w-full sm:w-auto px-3 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center gap-1.5">
                             <i class="fa-solid fa-plus"></i> Inject User Story
@@ -164,21 +184,46 @@
                                      class="p-3 bg-slate-900 rounded-lg border border-slate-800 hover:border-slate-700 active:scale-[0.98] transition-all cursor-pointer space-y-2">
                                     <div class="flex justify-between text-[10px] font-mono">
                                         <span class="text-cyan-400 font-bold">{{ task.id }}</span>
-                                        <span class="text-slate-400">{{ task.assigned_agent }}</span>
+                                        <span class="text-slate-400">{{ task.assignee || task.assigned_agent || task.owner || 'unassigned' }}</span>
                                     </div>
-                                    <h4 class="text-xs font-semibold text-slate-200">{{ task.title }}</h4>
-                                    <p class="text-[11px] text-slate-400 line-clamp-2">{{ task.acceptance_criteria }}</p>
+                                    <h4 class="text-xs font-semibold text-slate-200">{{ task.title || task.id }}</h4>
+                                    <p class="text-[11px] text-slate-400 line-clamp-2">{{ task.description || task.acceptance_criteria || task.source || '' }}</p>
+                                    <div class="flex items-center gap-1.5 pt-1">
+                                        <span v-if="task.priority" class="text-[9px] font-mono px-1.5 py-0.5 rounded"
+                                              :class="['high','P0','P1'].includes(task.priority) ? 'bg-rose-950 text-rose-400' : ['medium','P2'].includes(task.priority) ? 'bg-amber-950 text-amber-400' : 'bg-slate-800 text-slate-400'">{{ task.priority }}</span>
+                                        <span v-if="task.type" class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">{{ task.type }}</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- TAB 2: 15 SUBAGENTS MATRIX (4 TIERS) -->
-                <div v-if="isWorkspaceConnected && activeTab === 'agents'" class="space-y-4 md:space-y-6">
+                <!-- TAB: MEETINGS & CEREMONIES (FB-1785754877) -->
+                <div v-if="boardReady && activeTab === 'meetings'" class="space-y-4 md:space-y-6">
                     <div>
                         <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
-                            <i class="fa-solid fa-users-gear text-violet-400"></i> 15 Agent Working RAM
+                            <i class="fa-solid fa-clock text-cyan-400"></i> Meetings & Ceremony Logs
+                        </h2>
+                        <p class="text-[10px] md:text-xs text-slate-400 font-mono">Path: docs/meetings/*.md</p>
+                    </div>
+                    <div class="glass-panel p-4 md:p-6 rounded-xl">
+                        <p class="text-[10px] md:text-xs text-slate-400 mb-4">Automated by ceremonies: micro_sync (1h), sprint_cycle (8h), exec_review (24h), update_check (24h).</p>
+                        <div v-if="meetings.length === 0" class="text-[10px] md:text-xs text-slate-500">No meeting logs found yet.</div>
+                        <ul v-else class="space-y-1">
+                            <li v-for="m in meetings" :key="m.name" class="flex items-center gap-2">
+                                <i class="fa-solid fa-file-lines text-cyan-500/60 text-[10px]"></i>
+                                <a :href="m.path" target="_blank" class="text-[10px] md:text-xs font-mono text-slate-300 hover:text-cyan-400 truncate">{{ m.name }}</a>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- TAB 2: 14 SUBAGENTS MATRIX (5 TIERS) -->
+                <div v-if="boardReady && activeTab === 'agents'" class="space-y-4 md:space-y-6">
+                    <div>
+                        <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
+                            <i class="fa-solid fa-users-gear text-violet-400"></i> 14 Agent Working RAM
                         </h2>
                         <p class="text-[10px] md:text-xs text-slate-400 font-mono">Path: .agile_system/agent_workspaces/&lt;agent_id&gt;/context.md</p>
                     </div>
@@ -250,6 +295,23 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- TIER 5: FLEET & SECURITY -->
+                    <div>
+                        <h3 class="text-xs font-mono font-bold text-slate-500 mb-2 uppercase tracking-wider">Tier 5 — Fleet & Security</h3>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4">
+                            <div v-for="agent in agentsFleet" :key="agent.id" class="glass-panel p-3 md:p-4 rounded-xl flex flex-col justify-between border-slate-800">
+                                <div>
+                                    <h3 class="font-bold text-sm text-white">{{ agent.name }}</h3>
+                                    <div class="text-[11px] text-rose-400 font-mono mb-1 md:mb-2">{{ agent.role }}</div>
+                                    <p class="text-xs text-slate-400 mb-3 line-clamp-2">{{ agent.desc }}</p>
+                                </div>
+                                <button @click="inspectAgentRAM(agent.id)" class="w-full py-2 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 font-mono text-xs rounded transition-colors flex items-center justify-center gap-1.5">
+                                    <i class="fa-solid fa-terminal text-rose-400 text-xs"></i> Inspect/Edit RAM
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </main>
         </div>
@@ -280,79 +342,171 @@
     <script>
         const { createApp, ref, onMounted } = Vue;
 
+        // HTTP-first data loading, with File System Access kept as an enhancement.
+        // Fixes FB-1785745869: the board rendered empty on Android because showDirectoryPicker
+        // is unsupported there; the dashboard now auto-loads board/telemetry over HTTP.
+        const FALLBACK_COLUMNS = [
+            { id: 'TODO', title: 'To Do' },
+            { id: 'IN_PROGRESS', title: 'In Progress' },
+            { id: 'CODE_REVIEW', title: 'Code Review' },
+            { id: 'QA_TESTING', title: 'QA / Staging' },
+            { id: 'DONE', title: 'Done' }
+        ];
+
+        const humanizeState = (s) => String(s || '').split('_')
+            .map(w => w.charAt(0) + w.slice(1).toLowerCase()).join(' ');
+
+        const fsSupported = () => ('showDirectoryPicker' in window);
+
         createApp({
             setup() {
-                const isWorkspaceConnected = ref(false);
+                const isWorkspaceConnected = ref(false); // true only in local (File System API) mode
+                const boardReady = ref(false);           // true once board data is available (HTTP or local)
+                const dataSource = ref('http');          // 'http' | 'local'
+                const loadError = ref('');
+                const statusMsg = ref('');
+                const isLoading = ref(false);
                 const dirHandle = ref(null);
                 const activeTab = ref('kanban');
                 const activeMobileCol = ref('TODO');
                 const mobileMenuOpen = ref(false);
                 const currentStage = ref('DEV_EXECUTION');
                 const activeAgentId = ref('dev_agent');
-                const quotaUsage = ref(45);
+                const quotaUsage = ref(null); // null = N/A (no fabricated seed; sourced from telemetry.json)
+                const projectUrl = ref(null); // 3a banner: built from SSOT at runtime; null = hidden (graceful if unresolved)
+                let pollTimer = null;
 
                 const navItems = [
                     { id: 'kanban', label: 'Agile Task Board', icon: 'fa-solid fa-kanban' },
-                    { id: 'agents', label: '15 Agent Workspaces', icon: 'fa-solid fa-users-gear' }
+                    { id: 'meetings', label: 'Meetings & Ceremonies', icon: 'fa-solid fa-clock' },
+                    { id: 'agents', label: '14 Agent Workspaces', icon: 'fa-solid fa-users-gear' }
                 ];
 
-                const kanbanColumns = [
-                    { id: 'TODO', title: 'To Do' },
-                    { id: 'IN_PROGRESS', title: 'In Progress' },
-                    { id: 'CODE_REVIEW', title: 'Code Review' },
-                    { id: 'QA_TESTING', title: 'QA / Staging' },
-                    { id: 'DONE', title: 'Done' }
-                ];
+                const kanbanColumns = ref([]); // populated from board.json columns (16 workflow states)
 
                 const tasks = ref([]);
 
-                // --- 15 AGENTS, 4 TIERS ---
+                const meetings = ref([]); // ceremony/session logs (FB-1785754877)
+                const loadMeetings = async () => {
+                    try {
+                        const r = await fetch('/meetings.json', { cache: 'no-store' });
+                        const d = await r.json();
+                        meetings.value = (d && d.meetings) || [];
+                    } catch (e) { meetings.value = []; }
+                };
+
+                // --- 14 AGENTS, 5 TIERS ---
                 const agentsExecutive = [
                     { id: 'ceo_agent', name: 'CEO Agent', role: 'Executive', desc: 'Sets corporate OKRs & Vision.' },
-                    { id: 'cpo_agent', name: 'CPO Agent', role: 'Executive', desc: 'Translates vision into product roadmaps.' },
-                    { id: 'cmo_agent', name: 'CMO Agent', role: 'Executive', desc: 'GTM & market analysis.' },
-                    { id: 'cso_agent', name: 'CSO Agent', role: 'Executive', desc: 'Monetization & unit economics.' },
+                    { id: 'cmo_agent', name: 'CMO Agent (Growth & Revenue)', role: 'Executive', desc: 'GTM, market & pricing/revenue.' },
                     { id: 'cs_agent', name: 'CS Agent', role: 'Executive', desc: 'User feedback & churn logs.' }
                 ];
 
                 const agentsRnD = [
                     { id: 'chief_scientist_agent', name: 'Chief Scientist (VP R&D)', role: 'R&D', desc: 'Research direction & feasibility gates.' },
-                    { id: 'research_scientist_agent', name: 'Research Scientist', role: 'R&D', desc: 'Spikes, benchmarks & literature reviews.' },
-                    { id: 'ml_engineer_agent', name: 'ML Engineer', role: 'R&D', desc: 'Model training, eval & inference pipelines.' }
+                    { id: 'research_scientist_agent', name: 'Research Scientist', role: 'R&D', desc: 'Spikes, datasets, benchmarks & feasibility.' }
                 ];
 
                 const agentsProduct = [
-                    { id: 'po_agent', name: 'PO Agent', role: 'Product', desc: 'Decomposes stories & criteria.' },
+                    { id: 'po_agent', name: 'PO Agent', role: 'Product', desc: 'Roadmap epics, stories & acceptance criteria.' },
                     { id: 'ux_agent', name: 'UX/UI Designer', role: 'Product', desc: 'Design systems & layout tokens.' },
                     { id: 'tech_lead_agent', name: 'Tech Lead', role: 'Product', desc: 'Architectural RFCs & OpenAPI.' }
                 ];
 
                 const agentsDelivery = [
-                    { id: 'sm_agent', name: 'Scrum Master', role: 'Delivery', desc: 'Kanban state & sprint velocity.' },
+                    { id: 'sm_agent', name: 'Delivery Orchestrator (SM)', role: 'Delivery', desc: 'Board/GitHub-sync state, dispatch & quota-pause execution.' },
                     { id: 'dev_agent', name: 'Software Developer', role: 'Delivery', desc: 'Production code & unit testing.' },
-                    { id: 'qa_agent', name: 'QA Engineer', role: 'Delivery', desc: 'Playwright E2E automation.' },
+                    { id: 'qa_agent', name: 'QA Engineer', role: 'Delivery', desc: 'Playwright E2E automation (product quality).' },
                     { id: 'devops_agent', name: 'DevOps / SRE', role: 'Delivery', desc: 'CI/CD pipelines & IaC releases.' }
+                ];
+
+                const agentsFleet = [
+                    { id: 'security_agent', name: 'Security Agent', role: 'Fleet & Security', desc: 'Key-blind fleet security audit -> CEO.' },
+                    { id: 'agentops_agent', name: 'AgentOps Agent', role: 'Fleet & Security', desc: 'Quota, evals, roster integrity & Gauntlet function.' }
                 ];
 
                 const selectNav = (tabId) => {
                     activeTab.value = tabId;
                     mobileMenuOpen.value = false;
+                    if (location.hash !== '#/' + tabId) { try { location.hash = '/' + tabId; } catch (e) {} }
                 };
+
+                // Hash router (FB-1785754877): #/overview|kanban -> kanban, #/meetings -> meetings, #/agents -> agents
+                const routeFromHash = () => {
+                    const h = (location.hash || '').replace(/^#\/?/, '').split('?')[0] || 'overview';
+                    const map = { overview: 'kanban', kanban: 'kanban', meetings: 'meetings', agents: 'agents' };
+                    if (map[h]) activeTab.value = map[h];
+                };
+                window.addEventListener('hashchange', routeFromHash);
+                routeFromHash();
 
                 const isColumnVisible = (colId) => {
                     if (window.innerWidth >= 768) return true; // Show all on desktop
                     return activeMobileCol.value === colId;   // Show active tab on mobile
                 };
 
-                // FILE SYSTEM API
+                // ---- HTTP mode (default; works everywhere incl. Android without File System API) ----
+                const httpFetch = async (url) => {
+                    const res = await fetch(url, { cache: 'no-store' });
+                    if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + url);
+                    return res.json();
+                };
+
+                const applyBoard = (board) => {
+                    tasks.value = Array.isArray(board.tasks) ? board.tasks : [];
+                    if (Array.isArray(board.columns) && board.columns.length) {
+                        kanbanColumns.value = board.columns.map(c => ({ id: c, title: humanizeState(c) }));
+                    } else {
+                        kanbanColumns.value = FALLBACK_COLUMNS;
+                    }
+                    if (kanbanColumns.value.length && !kanbanColumns.value.some(c => c.id === activeMobileCol.value)) {
+                        activeMobileCol.value = kanbanColumns.value[0].id;
+                    }
+                    if (board.sprint && board.sprint.goal) {
+                        currentStage.value = 'Sprint ' + (board.sprint.id || '') + ' — ' + board.sprint.goal;
+                    }
+                };
+
+                const loadBoardFromHTTP = async () => {
+                    const board = await httpFetch('/board.json');
+                    applyBoard(board);
+                };
+
+                const loadTelemetryFromHTTP = async () => {
+                    try {
+                        const t = await httpFetch('/telemetry.json');
+                        const q = (t && typeof t.quota_utilization === 'number')
+                            ? t.quota_utilization
+                            : (t && t.current && typeof t.current.quota_utilization === 'number')
+                                ? t.current.quota_utilization : null;
+                        if (typeof q === 'number') {
+                            quotaUsage.value = Math.max(0, Math.min(100, Math.round(q * 100)));
+                        } else {
+                            quotaUsage.value = null; // genuine absence -> N/A (no fabricated number)
+                        }
+                    } catch (e) { /* telemetry is optional */ }
+                };
+
+                // ---- FILE SYSTEM API (enhancement, preferred on desktop) ----
                 const connectWorkspace = async () => {
+                    if (!fsSupported()) {
+                        statusMsg.value = 'Folder access (File System API) is not supported on this browser — staying in HTTP server mode.';
+                        return;
+                    }
                     try {
                         dirHandle.value = await window.showDirectoryPicker({ mode: 'readwrite' });
                         isWorkspaceConnected.value = true;
+                        dataSource.value = 'local';
+                        loadError.value = '';
+                        stopPolling();
                         await loadBoardData();
-                        startLocalPolling();
+                        await loadTelemetryLocal();
+                        await loadProjectUrl();
+                        startPolling();
                     } catch (err) {
+                        if (err && err.name === 'AbortError') return; // user cancelled — keep current mode
                         console.error("Directory access declined:", err);
+                        statusMsg.value = 'Directory access declined — staying in HTTP server mode.';
                     }
                 };
 
@@ -383,38 +537,144 @@
                 const loadBoardData = async () => {
                     const text = await readTextFile('.agile_system/board.json');
                     if (text) {
-                        const parsed = JSON.parse(text);
-                        tasks.value = parsed.tasks || [];
+                        try {
+                            applyBoard(JSON.parse(text));
+                            boardReady.value = true;
+                        } catch (e) { console.error('bad board.json', e); }
                     }
                 };
 
-                const startLocalPolling = () => {
-                    setInterval(async () => {
-                        if (isWorkspaceConnected.value) await loadBoardData();
-                    }, 2000);
+                const loadTelemetryLocal = async () => {
+                    const text = await readTextFile('.agile_system/telemetry.json');
+                    if (text) {
+                        try {
+                            const t = JSON.parse(text);
+                            const q = (t && typeof t.quota_utilization === 'number') ? t.quota_utilization
+                                : (t && t.current && typeof t.current.quota_utilization === 'number') ? t.current.quota_utilization : null;
+                            if (typeof q === 'number') quotaUsage.value = Math.max(0, Math.min(100, Math.round(q * 100)));
+                            else quotaUsage.value = null; // genuine absence -> N/A (no fabricated number)
+                        } catch (e) { /* optional */ }
+                    }
                 };
 
-                const getTasksByStatus = (status) => tasks.value.filter(t => t.status === status);
+                // ---- 3a: GitHub Project deep-link from instance SSOT (never hardcoded owner/number) ----
+                // Same resolution as scripts/generate-mission-page.js buildProjectUrl (users vs orgs).
+                const buildProjectUrl = (ssot) => {
+                    if (!ssot || !ssot.project || typeof ssot.project !== 'object') return null;
+                    const owner = String(ssot.project.owner || '').trim();
+                    const number = Number(ssot.project.number);
+                    if (!owner || !Number.isInteger(number) || number <= 0) return null;
+                    const kind = /org/i.test(String(ssot.project.owner_type || '')) ? 'orgs' : 'users';
+                    return 'https://github.com/' + kind + '/' + encodeURIComponent(owner) + '/projects/' + number;
+                };
+                const loadProjectUrl = async () => {
+                    // Served paths the Control Tower servers actually expose: their static
+                    // root is the project root, so /.agile_system/github-project.json is a
+                    // plain static file (same mechanism as /.agile_system/agent_workspaces/*/context.md);
+                    // ../ relative candidate covers alternate roots where dashboard/ is served directly.
+                    // No /github-project.json alias exists in either server (F15 aliases board/telemetry/ceremony only).
+                    const candidates = ['/.agile_system/github-project.json', '../.agile_system/github-project.json'];
+                    for (const url of candidates) {
+                        try {
+                            const res = await fetch(url, { cache: 'no-store' });
+                            if (!res.ok) continue;
+                            const built = buildProjectUrl(await res.json());
+                            if (built) { projectUrl.value = built; return; }
+                        } catch (e) { /* try next candidate / FS fallback */ }
+                    }
+                    if (dataSource.value === 'local' && dirHandle.value) {
+                        try {
+                            const text = await readTextFile('.agile_system/github-project.json');
+                            if (text) {
+                                const built = buildProjectUrl(JSON.parse(text));
+                                if (built) projectUrl.value = built;
+                            }
+                        } catch (e) { /* unresolved -> button stays hidden */ }
+                    }
+                    // Unresolved: projectUrl stays null and the banner button hides gracefully; banner text + mission link remain.
+                };
 
-                // RAM MODAL
+                const startPolling = () => {
+                    stopPolling();
+                    pollTimer = setInterval(async () => {
+                        try {
+                            if (dataSource.value === 'local') {
+                                if (isWorkspaceConnected.value) await loadBoardData();
+                            } else {
+                                await loadBoardFromHTTP();
+                            }
+                        } catch (e) { /* transient network errors are fine */ }
+                    }, 3000);
+                };
+
+                const stopPolling = () => {
+                    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+                };
+
+                const getTasksByStatus = (status) => tasks.value.filter(t => (t.column || t.state || t.status) === status);
+
+                const sourceLabel = () => dataSource.value === 'local'
+                    ? 'Local Folder (File System API)'
+                    : 'HTTP Server (.agile_system/)';
+
+                // RAM MODAL (HTTP read-only; local folder for write)
                 const ramModal = ref({ open: false, agentId: '', content: '' });
                 const inspectAgentRAM = async (agentId) => {
-                    const path = `.agile_system/agent_workspaces/${agentId}/context.md`;
-                    const content = await readTextFile(path) || `# ACTIVE AGENT RAM: ${agentId}\nStatus: IDLE`;
-                    ramModal.value = { open: true, agentId, content };
+                    let content = null;
+                    if (dataSource.value === 'local') {
+                        content = await readTextFile(`.agile_system/agent_workspaces/${agentId}/context.md`);
+                    } else {
+                        try {
+                            const res = await fetch(`/.agile_system/agent_workspaces/${agentId}/context.md`);
+                            if (res.ok) content = await res.text();
+                        } catch (e) { /* fall through to placeholder */ }
+                    }
+                    ramModal.value = { open: true, agentId, content: content || `# ACTIVE AGENT RAM: ${agentId}\nStatus: IDLE` };
                 };
 
                 const saveAgentRAM = async () => {
+                    if (dataSource.value !== 'local') {
+                        statusMsg.value = 'Read-only in HTTP server mode — click Connect Folder to edit RAM from the browser.';
+                        return;
+                    }
                     const path = `.agile_system/agent_workspaces/${ramModal.value.agentId}/context.md`;
                     await writeTextFile(path, ramModal.value.content);
                     ramModal.value.open = false;
                 };
 
+                const bannerText = () => {
+                    if (loadError.value) return loadError.value;
+                    if (!fsSupported()) return 'This browser has no Folder Access API — the board auto-loads from the Control Tower server (HTTP).';
+                    return 'Connect your local project folder for read/write access, or keep the live HTTP server view.';
+                };
+
+                // ---- INIT: auto-load over HTTP (no user click required) ----
+                onMounted(async () => {
+                    try {
+                        isLoading.value = true;
+                        await loadBoardFromHTTP();
+                        await loadTelemetryFromHTTP();
+                        await loadMeetings();
+                        await loadProjectUrl();
+                        boardReady.value = true;
+                        dataSource.value = 'http';
+                        startPolling();
+                    } catch (e) {
+                        console.error('HTTP board load failed:', e);
+                        loadError.value = 'Could not load board over HTTP — start the Control Tower server (serve-dashboard.sh) or connect a local folder.';
+                        kanbanColumns.value = FALLBACK_COLUMNS;
+                    } finally {
+                        isLoading.value = false;
+                    }
+                });
+
                 return {
-                    isWorkspaceConnected, connectWorkspace, activeTab, activeMobileCol, mobileMenuOpen,
-                    selectNav, isColumnVisible, navItems, kanbanColumns, tasks,
-                    agentsExecutive, agentsRnD, agentsProduct, agentsDelivery,
-                    currentStage, activeAgentId, quotaUsage, getTasksByStatus,
+                    isWorkspaceConnected, connectWorkspace, boardReady, dataSource, loadError,
+                    statusMsg, isLoading, fsSupported, sourceLabel, bannerText,
+                    activeTab, activeMobileCol, mobileMenuOpen,
+                    selectNav, isColumnVisible, navItems, kanbanColumns, tasks, meetings, loadMeetings,
+                    agentsExecutive, agentsRnD, agentsProduct, agentsDelivery, agentsFleet,
+                    currentStage, activeAgentId, quotaUsage, getTasksByStatus, projectUrl,
                     ramModal, inspectAgentRAM, saveAgentRAM
                 };
             }

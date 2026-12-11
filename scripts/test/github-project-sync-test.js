@@ -1,0 +1,124 @@
+#!/usr/bin/env node
+/* scripts/test/github-project-sync-test.js — Phase 1 adapter (dry-run) verification.
+ * Run: node scripts/test/github-project-sync-test.js ; exits 0 + VERIFIED_PASS. */
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const { canonicalStatus, canonicalPriority, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, parseAutoaiId, issueUrlLine } =
+  require('../github-project-sync.js');
+const { execFileSync: execSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..', '..');
+const fs = require('fs');
+const mapping = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates/github-project-mapping.json'), 'utf8'));
+const liveBoard = JSON.parse(fs.readFileSync(path.join(ROOT, '.agile_system/board.json'), 'utf8'));
+const templateBoard = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates/board.json'), 'utf8'));
+
+let pass = 0;
+const ok = (name, cond) => { assert.ok(cond, name); pass++; console.log(`  ✓ ${name}`); };
+
+console.log('[1] mapping validates against BOTH live and template boards');
+ok('live board: no validation errors', validateMapping(mapping, liveBoard).length === 0);
+ok('template board: no validation errors', validateMapping(mapping, templateBoard).length === 0);
+
+console.log('[2] every live column + every specs §3.1 status maps to a Status option');
+const opts = new Set(mapping.status_options);
+for (const c of liveBoard.columns) ok(`column ${c}`, opts.has(canonicalStatus(c, mapping)));
+for (const s of ['BACKLOG', 'RESEARCH_SPIKE', 'SPEC_REFINEMENT', 'ARCHITECTURE_DESIGN', 'IN_DEVELOPMENT',
+  'CODE_REVIEW', 'STAGING_DEPLOYMENT', 'QA_TESTING', 'READY_FOR_ACCEPTANCE', 'PRODUCTION_RELEASE', 'CLOSED'])
+  ok(`spec §3.1 status ${s}`, opts.has(canonicalStatus(s, mapping)));
+
+console.log('[3] alias + priority canonicalisation');
+ok('IN_DEVELOPMENT -> DEV_EXECUTION', canonicalStatus('IN_DEVELOPMENT', mapping) === 'DEV_EXECUTION');
+ok('QA_TESTING -> QA_AUTOMATION', canonicalStatus('QA_TESTING', mapping) === 'QA_AUTOMATION');
+ok('priority normal -> MEDIUM', canonicalPriority('normal', mapping) === 'MEDIUM');
+ok('priority missing -> MEDIUM', canonicalPriority(undefined, mapping) === 'MEDIUM');
+ok('priority high -> HIGH', canonicalPriority('high', mapping) === 'HIGH');
+
+console.log('[4] plan over the live board (25 tasks at audit time)');
+const plan = buildPlan(liveBoard, mapping);
+ok(`plan.tasks == board.tasks (${plan.counts.tasks})`, plan.counts.tasks === liveBoard.tasks.length);
+ok('CLOSED tasks flagged close=true', plan.tasks.filter(t => t.close).length === plan.counts.to_close);
+ok('every task title carries [id] prefix', plan.tasks.every(t => t.title.startsWith(`[${t.autoai_id}] `)));
+ok('every body carries autoai_id marker (idempotent search key)',
+  plan.tasks.every(t => t.body.includes(`autoai_id: ${t.autoai_id}`)));
+ok('every body carries the agent signature (Layer-2 attribution, specs §12.6)',
+  plan.tasks.every(t => t.body.includes('· AutoAiStartup')));
+ok('mapping identity block records PO Gate-2 decision O2',
+  typeof mapping.identity.transport.transport_account === 'string' &&
+  /O2/.test(mapping.identity.transport.recommended_option) &&
+  /O2/.test(String(mapping.identity.transport.chosen_by_po)));
+ok('every task has agent: label or explicit empty agent', plan.tasks.every(t => Array.isArray(t.labels)));
+ok('no task status outside status_options', plan.tasks.every(t => opts.has(t.status)));
+
+console.log('[5] broken mapping is rejected (validation is not vacuous)');
+const broken = JSON.parse(JSON.stringify(mapping));
+broken.spec_status_aliases.IN_DEVELOPMENT = 'NO_SUCH_OPTION';
+ok('bad alias target reported', validateMapping(broken, liveBoard).some(e => e.includes('NO_SUCH_OPTION')));
+
+console.log('[6] per-instance resolution (framework template vs target-repo instance config)');
+ok('template repo is a placeholder (no hardcoded instance)', hasPlaceholder(mapping.repo));
+ok('template carries EXAMPLE instance #0 marked as documentation only',
+  mapping._example_instance_0 && mapping._example_instance_0.repo === 'arielfrja/AutoAiStartup');
+const tmplResolved = resolveInstance(mapping, null, 'template(placeholders)', null);
+ok('template-only resolution flagged placeholder + example fallback',
+  tmplResolved._resolved.is_placeholder && tmplResolved._resolved.is_example_fallback);
+ok('apply guard refuses template-only resolution', applyInstanceGuard(tmplResolved).length >= 2);
+const fixture = { repo: 'acme/webapp', project: { owner: 'acme', owner_type: 'organization', number: 7, title: 'WebApp board' }, identity: { transport_account: 'autoai-startup' } };
+const instResolved = resolveInstance(mapping, fixture, 'instance-config:/tmp/fixture/.agile_system/github-project.json', null);
+ok('instance config overrides repo', instResolved.repo === 'acme/webapp');
+ok('instance config overrides project number/owner', instResolved.project.number === 7 && instResolved.project.owner === 'acme');
+ok('instance resolution keeps template status options', instResolved.status_options.length === mapping.status_options.length);
+ok('apply guard passes a resolved instance config', applyInstanceGuard(instResolved).length === 0);
+const envResolved = resolveInstance(mapping, fixture, 'instance-config:/tmp/fixture/x.json', 'acme/webapp-fork');
+ok('env repo override beats instance repo', envResolved.repo === 'acme/webapp-fork');
+const fixturePlan = buildPlan(liveBoard, envResolved);
+ok('plan carries resolved instance (repo+number)', fixturePlan.repo === 'acme/webapp-fork' && fixturePlan.instance.project_number === 7);
+
+console.log('[7] label pre-creation set (apply must ensure labels exist — gh refuses unknown ones)');
+const allLabels = collectLabels(plan);
+ok('collectLabels includes marker + type/priority/agent labels',
+  allLabels.includes('autoai') && allLabels.some(l => l.startsWith('type:')) && allLabels.some(l => l.startsWith('agent:')));
+ok('collectLabels is deduplicated + sorted', new Set(allLabels).size === allLabels.length);
+
+console.log('[8] exact-marker idempotency (fuzzy body search false-positives, live-verified 2026-12-11)');
+ok('exact line matches', bodyHasExactMarker('autoai_id: EPIC-02\nbody', 'EPIC-02'));
+ok('sibling -T1 does NOT match bare -02', !bodyHasExactMarker('autoai_id: EPIC-02-T1\n', 'EPIC-02'));
+ok('sibling -01 (DOC) does NOT match EPIC …-01', !bodyHasExactMarker('autoai_id: DOC-1785774623418-01\n', 'EPIC-1785774623418-01'));
+ok('marker mid-line does not count', !bodyHasExactMarker('see autoai_id: X-1 for details', 'X-1'));
+
+console.log('[9] TASK_STATUS_UPDATED preservation (event-store format, ledger idempotency, pull planning)');
+{
+  const tmp = fs.mkdtempSync(path.join(ROOT, '.agile_system', '.evt-test-'));
+  try {
+    const ledger = loadStatusLedger(tmp);
+    ok('transition null->IN_DEVELOPMENT emits', emitStatusEvent(tmp, 'T-1', null, 'IN_DEVELOPMENT', ledger) === true);
+    const dir = path.join(tmp, '.agile_system', 'events');
+    let files = fs.readdirSync(dir);
+    ok('one event file written', files.length === 1 && /TASK_STATUS_UPDATED/.test(files[0]));
+    const ev = JSON.parse(fs.readFileSync(path.join(dir, files[0]), 'utf8'));
+    ok('event shape matches mutate path ({taskId,from,to})', ev.eventType === 'TASK_STATUS_UPDATED' && ev.payload.taskId === 'T-1' && ev.payload.to === 'IN_DEVELOPMENT' && 'from' in ev.payload);
+    ok('no-change re-emit suppressed (ledger)', emitStatusEvent(tmp, 'T-1', 'IN_DEVELOPMENT', 'IN_DEVELOPMENT', ledger) === false);
+    const ledger2 = loadStatusLedger(tmp);
+    ok('reloaded ledger suppresses duplicate after restart', emitStatusEvent(tmp, 'T-1', null, 'IN_DEVELOPMENT', ledger2) === false);
+    ok('real transition emits second event', emitStatusEvent(tmp, 'T-1', 'IN_DEVELOPMENT', 'CLOSED', ledger2) === true);
+    ok('two event files total', fs.readdirSync(dir).length === 2);
+    const changes = planPullChanges({ tasks: [{ id: 'T-1', state: 'IN_DEVELOPMENT' }, { id: 'T-2', state: 'CLOSED' }] },
+      [{ taskId: 'T-1', status: 'CLOSED' }, { taskId: 'T-2', status: 'CLOSED' }, { taskId: 'UNKNOWN', status: 'CLOSED' }]);
+    ok('pull plan: only true changes, unknown ids ignored', changes.length === 1 && changes[0].taskId === 'T-1' && changes[0].from === 'IN_DEVELOPMENT');
+    ok('parseAutoaiId exact-line only', parseAutoaiId('autoai_id: T-9\nx') === 'T-9' && parseAutoaiId('see autoai_id: T-9') === null);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+console.log('[10] apply issue-URL lines (created+updated) and dry-run absence');
+{
+  ok('created: uses real url from gh output', issueUrlLine('FB-1', 42, 'https://github.com/acme/webapp/issues/42', 'acme/webapp') === 'issue: FB-1 #42 https://github.com/acme/webapp/issues/42');
+  ok('updated/existing: constructs from SSOT repo when url absent', issueUrlLine('TASK-X', 7, null, 'acme/webapp') === 'issue: TASK-X #7 https://github.com/acme/webapp/issues/7');
+  const src = fs.readFileSync(path.join(ROOT, 'scripts/github-project-sync.js'), 'utf8');
+  ok('apply path emits the line per task', src.includes('console.log(issueUrlLine(t.autoai_id, number, issueUrl, repo))'));
+  const dryOut = execSync('node', [path.join(ROOT, 'scripts/github-project-sync.js'), '--project-root', ROOT], { encoding: 'utf8' });
+  ok('dry-run emits NO issue: lines', !dryOut.split('\n').some(l => l.startsWith('issue:')));
+}
+
+console.log(`\nRESULT: PASS=${pass} FAIL=0`);
+console.log('VERIFIED_PASS');

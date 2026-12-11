@@ -24,10 +24,10 @@ Required sections:
 ## Ruling Protocol (VP R&D)
 - Read feasibility report + benchmarks/latest.md
 - GO: instruct @dev-agent to refactor PoC into `src/`; attach the spike's API contract as a spec
-- NO-GO: halt spike; archive `experiments/prototypes/run_<id>.*`; notify @cpo-agent with findings so roadmap can adjust
+- NO-GO: halt spike; archive `experiments/prototypes/run_<id>.*`; notify @po-agent with findings so roadmap can adjust
 - GO-WITH-CAVEATS: as GO but list constraints to enforce in `src/`
 
 ## Compute Discipline
-- @ml-engineer-agent tracks token + compute spend against the spike budget
+- @research-scientist-agent tracks token + compute spend against the spike budget (datasets/benchmarks are self-served in-role)
 - 80% of spike budget: alert @chief-scientist-agent
 - 100% of spike budget: stop the spike; force feasibility report on what exists

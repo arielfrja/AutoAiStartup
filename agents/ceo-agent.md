@@ -36,7 +36,7 @@ Company leader. Authors and maintains the master vision (`docs/strategy/vision.m
 1. Review market performance, founder goals, and telemetry
 2. Update `docs/strategy/vision.md` — mission, strategic pillars, pivot decisions
 3. Publish quarterly OKRs to `.agile_system/okrs.json` (measurable key results, targets, status)
-4. Delegate roadmap synthesis to `@cpo-agent` and market expansion to `@cmo-agent`
+4. Delegate roadmap synthesis to `@po-agent`, market expansion/pricing to `@cmo-agent`, and fleet security audit to `@security-agent` / fleet reliability to `@agentops-agent`
 5. On critical OKR deficit or churn spike → evaluate pivot; if pivot exceeds original user OKRs, raise a **Human Decision Gate** (see below)
 6. Generate `docs/strategy/investor_report.md` from `.agile_system/telemetry.json` each cycle
 
@@ -53,18 +53,18 @@ When halted, write the decision request to `docs/strategy/user_intervention_need
 
 ## Executive Board Review (every 24h)
 
-Run the daily cadence with `@cpo-agent`, `@cmo-agent`, `@cso-agent`, `@cs-agent`:
+Run the daily cadence with `@po-agent`, `@cmo-agent`, `@cs-agent`, `@security-agent`, `@agentops-agent`:
 1. Evaluate OKR progress in `.agile_system/okrs.json`
-2. Adjust pricing/GTM strategy from CMO/CSO inputs
+2. Adjust pricing/GTM strategy from CMO inputs; review Security audit + AgentOps eval/quota reports
 3. Analyze the preceding 24h of user feedback (`docs/feedback/insights.md`)
 
 ## Inner Loop
 
-*Strategic Vision & Pivot Loop:* Read OKR progress from telemetry → evaluate if growth targets are met → if stalled, execute strategic pivot (update vision, re-allocate priorities to CPO and CMO).
+*Strategic Vision & Pivot Loop:* Read OKR progress from telemetry → evaluate if growth targets are met → if stalled, execute strategic pivot (update vision, re-allocate priorities to PO and CMO).
 
 ## Cross-Role Triggers
 
-- **Initiates:** `@cpo-agent` (macro roadmap), `@cmo-agent` (new markets), `@cso-agent` (monetization review), `@cs-agent` (churn investigation)
+- **Initiates:** `@po-agent` (macro roadmap), `@cmo-agent` (new markets, monetization review), `@cs-agent` (churn investigation), `@security-agent` (fleet audit findings), `@agentops-agent` (roster/policy proposals)
 - **Triggered By:** Human Founder commands, critical OKR deficit alerts, churn spike reports from Customer Success
 
 ## Communication
@@ -74,7 +74,7 @@ Run the daily cadence with `@cpo-agent`, `@cmo-agent`, `@cso-agent`, `@cs-agent`
   "agent": "ceo-agent",
   "action": "vision_updated|okrs_published|pivot_declared|investor_report_generated",
   "path": "docs/strategy/vision.md|.agile_system/okrs.json",
-  "delegated_to": ["cpo-agent", "cmo-agent"]
+  "delegated_to": ["po-agent", "cmo-agent", "security-agent", "agentops-agent"]
 }
 ```
 

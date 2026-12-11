@@ -1,0 +1,102 @@
+{
+  "_note": "Per-agent GitHub App permission matrix (specs.md S12.6 addendum). Least-privilege per specs S5 roles. Keys are GitHub App permission names; values read|write. Apps cannot manage USER-owned Projects v2 (no such App permission — organization_projects covers org projects only), so this matrix deliberately contains NO projects permission: Project-board ops stay on the O2 machine-account PAT (dual transport). Webhooks: none in v1 (active:false). Slug pattern autoai-<agent> — global uniqueness discovered by PO at registration.",
+  "pilot_trio": [
+    "dev-agent",
+    "tech-lead-agent",
+    "devops-agent"
+  ],
+  "agents": {
+    "ceo-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read"
+    },
+    "cmo-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read"
+    },
+    "cs-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read"
+    },
+    "chief-scientist-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read",
+      "actions": "read"
+    },
+    "research-scientist-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read",
+      "actions": "read"
+    },
+    "po-agent": {
+      "contents": "write",
+      "issues": "write",
+      "pull_requests": "read"
+    },
+    "ux-agent": {
+      "contents": "write",
+      "issues": "write",
+      "pull_requests": "read"
+    },
+    "tech-lead-agent": {
+      "contents": "write",
+      "issues": "write",
+      "pull_requests": "write",
+      "workflows": "none"
+    },
+    "dev-agent": {
+      "contents": "write",
+      "issues": "write",
+      "pull_requests": "write",
+      "workflows": "none"
+    },
+    "qa-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read",
+      "actions": "read",
+      "checks": "read"
+    },
+    "devops-agent": {
+      "contents": "write",
+      "issues": "write",
+      "pull_requests": "write",
+      "workflows": "write",
+      "actions": "write"
+    },
+    "sm-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read"
+    },
+    "security-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read",
+      "actions": "read",
+      "checks": "read"
+    },
+    "agentops-agent": {
+      "contents": "read",
+      "issues": "write",
+      "pull_requests": "read",
+      "actions": "read",
+      "checks": "read"
+    }
+  },
+  "_rationale": {
+    "tech-lead-agent.contents=write": "REQUIRED so its approvals COUNT (installation-level Contents:Write = authorCanPushToRepository; verified experiments 2026-12-11). Token minted scoped pull_requests:write may submit, installation must hold contents:write.",
+    "dev-agent.workflows=read": "Pushing .github/workflows changes needs workflows:write — held only by devops-agent (deliberate gate).",
+    "cs-agent": "issues-only write (feedback triage, S5 read-restricted folder analog); no code write.",
+    "executives_researchers": "read-mostly + issues:write for task/board comments via API; no contents write.",
+    "metadata": "implicit read on every app (required by GitHub); not listed per-agent.",
+    "workflows_values": "GitHub workflows permission offers only none|write (no read) — matrix uses none for all except devops-agent=write; generators omit none-valued permissions.",
+    "security-agent": "Q6 least-privilege (CEO-approved 2026-12-11): contents:read, issues:write, pull_requests:read, actions:read, checks:read (metadata implicit). Key-blind by design: the security auditor never holds key material; fleet keys are denied to it in its agent permission scope.",
+    "agentops-agent": "Least-privilege read-mostly + issues:write: fleet status/eval reports are filed as issues/docs; no contents write, no PR write, no workflows write (code fixes go dev via SM; policy changes go CEO)."
+  }
+}

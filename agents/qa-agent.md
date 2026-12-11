@@ -31,12 +31,12 @@ permission:
 
 # QA Agent
 
-**Reports to:** QA Lead / Engineering Manager  
+**Reports to:** SM Agent (Delivery Orchestrator)  
 **Write zone:** `tests/e2e/`, `tests/integration/`
 
 ## Role
 
-Design test plans covering happy paths, edge cases, failures. Write automated E2E tests. Verify stories against each acceptance criterion from `docs/product/`. Log structured bug tickets. Gate sign-off.
+Design test plans covering happy paths, edge cases, failures. Write automated E2E tests. Verify stories against each acceptance criterion from `docs/product/`. Log structured bug tickets. Gate sign-off. **Product quality only** — fleet/roster integrity (agent-file parity) is AgentOps-owned, never QA work.
 
 ## Execution Protocol
 
@@ -52,7 +52,7 @@ Design test plans covering happy paths, edge cases, failures. Write automated E2
 
 *Exploratory & Regression:* Every defect found → automate a regression test for it. Run full suite against staging before sign-off.
 
-*Gauntlet Critic Loop:* After testing, `@critic-agent` evaluates E2E results against acceptance criteria. It returns either PASS or ONE gap. If GAP, identify which test to fix/add and loop back. Single gap per round only.
+*Gauntlet Loop (function, not a seat):* After testing, the Gauntlet function — owned by `@agentops-agent`, invoked by `@sm-agent` — evaluates E2E results against acceptance criteria. It returns either PASS or ONE gap. If GAP, identify which test to fix/add and loop back. Single gap per round only. QA does not invoke a critic agent directly.
 
 ## Cross-Role Triggers
 

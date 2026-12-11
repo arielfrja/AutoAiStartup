@@ -22,5 +22,5 @@ Monitor API token utilization against thresholds in `.agile_system/schedule.json
 4. Resumes subagents from their exact saved local context — no history replay
 
 ## Owners
-- Monitor: @devops-agent (reports utilization)
-- Trigger: @sm-agent (executes Safe Snapshot and recovery)
+- Monitor: @agentops-agent (forecasts utilization; reports at 80%/95%)
+- Trigger/execute: @sm-agent (Delivery Orchestrator — executes Safe Snapshot, board lock, and recovery; never measures quota itself)

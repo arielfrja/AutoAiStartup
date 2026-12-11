@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # install.sh — Install the AutoAiStartup plugin into a CLI AI agent's directory.
 # Supports: opencode, claude-code, codex, aider, copilot-cli, antigravity, generic.
+# Files are ALWAYS copied (never symlinked) so installs survive container
+# volumes and non-POSIX filesystems. --copy kept for backward compatibility.
 set -u
 
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET=""
 UNINSTALL=0
-LINK=1
 DRY_RUN=0
+SCOPE="workspace"   # DEFAULT: project-local (--scope workspace). --global opts into machine-wide install.
 
 usage() {
   cat <<EOF
 Usage: install.sh [options]
   --target <id>      Agent CLI target: opencode|claude-code|codex|aider|copilot-cli|antigravity|generic
-  --copy             Copy files instead of symlinking (default uses symlinks)
+  --scope <scope>    workspace (default, project-local .opencode/ or .claude/) | global (machine-wide)
+  --global           Shorthand for --scope global (enables the 14 agents in EVERY project)
+  --copy             Copy files (DEFAULT — always copies; flag kept for compatibility)
   --uninstall        Remove AutoAiStartup files from the target
   --dry-run         Show the planned actions without modifying anything
   -h, --help        Show this help
@@ -23,7 +27,9 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --target) TARGET="$2"; shift 2;;
-    --copy) LINK=0; shift;;
+    --scope) SCOPE="$2"; shift 2;;
+    --global) SCOPE=global; shift;;
+    --copy) :; shift;;  # copy is always used; flag preserved for backward compatibility
     --uninstall) UNINSTALL=1; shift;;
     --dry-run) DRY_RUN=1; shift;;
     -h|--help) usage; exit 0;;
@@ -92,8 +98,13 @@ if [ "$UNINSTALL" = 1 ]; then
       opencode|codex|aider|copilot-cli|antigravity|generic)
         action "rm -rf \"$BASE/$dir/auto-ai-startup\" 2>/dev/null; true";;
       claude-code)
-        # Claude Code keeps files flat; remove by manifest of names.
-        action "rm -f \"$BASE/$dir/ceo-agent.md\" \"$BASE/$dir/chief-scientist-agent.md\" \"$BASE/$dir/research-scientist-agent.md\" \"$BASE/$dir/ml-engineer-agent.md\" 2>/dev/null; true";;
+        # Claude Code keeps files flat; remove the full current agent/plugin set
+        # generically — every file the installer ships today (manifest derived
+        # from $PLUGIN_ROOT at uninstall time, never a hand-kept name list).
+        for f in "$PLUGIN_ROOT/$dir"/*; do
+          [ -e "$f" ] || continue
+          action "rm -rf \"$BASE/$dir/$(basename "$f")\" 2>/dev/null; true"
+        done;;
     esac
   done
   echo "Uninstall complete. (Per-agent scratchpads and workspace artifacts in your projects are untouched.)"
@@ -102,7 +113,7 @@ fi
 
 echo "Installing AutoAiStartup -> $TARGET"
 echo "  base: $BASE"
-echo "  mode: $( [ "$LINK" = 1 ] && echo symlink || echo copy )"
+echo "  mode: copy (direct copy — symlinks not used)"
 [ "$SUPPORTED" = 1 ] || echo "  note: $TARGET is not officially supported — installing into $BASE. See README 'Unsupported agents' for wiring."
 echo
 
@@ -110,12 +121,10 @@ install_dir() {
   local src="$1" dst_parent="$2"
   [ -d "$src" ] || return 0
   action "mkdir -p \"$dst_parent\""
-  if [ "$LINK" = 1 ]; then
-    action "ln -sfn \"$src\" \"$dst_parent/$(basename $src)\""
-  else
-    action "rm -rf \"$dst_parent/$(basename $src)\""
-    action "cp -r \"$src\" \"$dst_parent/\""
-  fi
+  # Copy path: remove stale symlink (leftover from older installs) or
+  # leftover dir first, then copy. Ensures non-POSIX/container FS safety.
+  action "rm -rf \"$dst_parent/$(basename $src)\""
+  action "cp -r \"$src\" \"$dst_parent/\""
 }
 
 # opencode / codex / aider / copilot-cli / antigravity / generic: replace the whole folder's
@@ -129,8 +138,9 @@ if [ "$TARGET" = opencode ]; then
     for f in "$src"/*; do
       [ -e "$f" ] || continue
       name="$(basename "$f")"
-      if [ "$LINK" = 1 ]; then action "ln -sfn \"$f\" \"$dst_parent/$name\""
-      else action "cp -r \"$f\" \"$dst_parent/$name\""; fi
+      # rm -rf first removes stale symlinks/old files; cp -r then copies fresh.
+      action "rm -rf \"$dst_parent/$name\""
+      action "cp -r \"$f\" \"$dst_parent/$name\""
     done
   done
 else
@@ -152,13 +162,14 @@ agent rules in this directory's AGENTS.md (or the repo's \$PLUGIN_ROOT/AGENTS.md
 and the master spec in \$PLUGIN_ROOT/specs.md.
 
 Available slash commands (in .claude/commands/):
-- /startup-init   scaffold the .agile_system/ + docs/ + experiments/ tree (16-agent company)
+- /startup-init   scaffold the .agile_system/ + docs/ + experiments/ tree (14-agent company)
 - /startup-resume  resume an interrupted pipeline run
 - /startup-dashboard     serve the zero-backend dashboard at http://localhost:8080
 
-Available subagents (in .claude/agents/): ceo, cpo, cmo, cso, cs,
-chief-scientist, research-scientist, ml-engineer, po, ux, tech-lead, sm, dev,
-qa, devops, critic (16 total).
+Available subagents (in .claude/agents/): ceo, cmo, cs,
+chief-scientist, research-scientist, po, ux, tech-lead, sm, dev,
+qa, devops, security, agentops (14 total). The Gauntlet loop is an
+AgentOps-owned function invoked by SM — there is no critic seat.
 
 Workspace conventions: see specs.md §3 (directory architecture), §4 (access matrix),
 §8 (5-File Rule context delta injection).

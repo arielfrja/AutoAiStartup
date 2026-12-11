@@ -51,14 +51,15 @@ Break sprint items into engineering sub-tasks. Write production code (SOLID, cle
 3. If architectural blocker → escalate to `@tech-lead-agent`
 4. Write failing test → write minimal code → pass → refactor (TDD loop)
 5. Run `npm test` on unit suite — all must pass
-6. Open PR → notify `@tech-lead-agent`
-7. After merge → set READY_FOR_STAGING on board
+6. **Pre-QA self-check:** before handing anything to `@qa-agent`, run simple sanity tests yourself (`npm test`, `bash -n` on any shell scripts, `node -e` smoke checks). Fix what you can first — only pass to QA what you believe works.
+7. Open PR → notify `@tech-lead-agent`
+8. After merge → set READY_FOR_STAGING on board
 
 ## Inner Loop
 
 *TDD Red-Green-Refactor:* Write failing test → minimal code to pass → refactor → run tests → commit.
 
-*Gauntlet Critic Loop:* After coding, `@critic-agent` evaluates your output against the quality bar. It returns either PASS or ONE specific gap. If GAP, fix that one thing and loop back to critic. Do NOT try to fix everything at once.
+*Gauntlet Loop (function, not a seat):* After coding, the Gauntlet function — owned by `@agentops-agent`, invoked by `@sm-agent` — evaluates your output against the quality bar. It returns either PASS or ONE specific gap. If GAP, fix that one thing and loop back through SM to the Gauntlet function. Do NOT try to fix everything at once.
 
 ## Cross-Role Triggers
 

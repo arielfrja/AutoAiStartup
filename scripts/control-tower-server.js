@@ -10,9 +10,34 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp'
 };
 
+// Friendly aliases so the dashboard's HTTP fallback can fetch canonical files by short name.
+// Always resolved inside ROOT (the path-traversal guard below still applies).
+const ALIASES = {
+  '/board.json': '.agile_system/board.json',
+  '/telemetry.json': '.agile_system/telemetry.json',
+  '/ceremony_state.json': '.agile_system/ceremony_state.json'
+};
+
 const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-  let filePath = path.join(ROOT, urlPath === '/' ? 'index.html' : urlPath);
+
+  // Dynamic: meetings log listing (FB-1785754877 — #/meetings white page).
+  if (urlPath === '/meetings.json') {
+    const mdir = path.join(ROOT, 'docs', 'meetings');
+    fs.readdir(mdir, (err, files) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"meetings":[]}'); return; }
+      const items = (files || [])
+        .filter(f => f.endsWith('.md') && !f.startsWith('_'))
+        .sort().reverse()
+        .map(f => ({ name: f, path: '/docs/meetings/' + encodeURIComponent(f) }));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ meetings: items }));
+    });
+    return;
+  }
+
+  const resolved = ALIASES[urlPath] || (urlPath === '/' ? 'index.html' : urlPath);
+  let filePath = path.join(ROOT, resolved);
   if (!filePath.startsWith(ROOT)) { res.writeHead(403); res.end('Forbidden'); return; }
   fs.stat(filePath, (err, st) => {
     if (!err && st.isDirectory()) filePath = path.join(filePath, 'index.html');

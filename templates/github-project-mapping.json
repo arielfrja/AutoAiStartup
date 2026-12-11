@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "_framework_note": "TEMPLATE (framework repo) — /startup-init copies this into the TARGET repo as .agile_system/github-project.json and replaces placeholders. Values repo/project.owner below are PLACEHOLDERS, not a real instance. Instance resolution order: specs.md S12.2.",
+  "_example_instance_0": {
+    "note": "EXAMPLE ONLY (dogfood instance #0: the framework repo maintaining itself). Never sync to these values unless the instance config explicitly resolves to them.",
+    "repo": "arielfrja/AutoAiStartup",
+    "project": {
+      "owner": "arielfrja",
+      "owner_type": "user",
+      "number": null,
+      "title": "AutoAiStartup — Autonomous Enterprise Board"
+    }
+  },
+  "tool": "github-projects-v2",
+  "repo": "{{TARGET_REPO_OWNER}}/{{TARGET_REPO_NAME}}",
+  "project": {
+    "owner": "{{TARGET_REPO_OWNER}}",
+    "owner_type": "user",
+    "number": null,
+    "title": "AutoAiStartup — Autonomous Enterprise Board",
+    "fields": {
+      "status": "Status",
+      "priority": "Priority",
+      "agent": "Agent",
+      "estimate": "Estimate",
+      "retry": "Retry",
+      "iteration": "Iteration"
+    }
+  },
+  "status_options": [
+    "BACKLOG",
+    "STRATEGY_DEFINITION",
+    "MARKET_DISCOVERY",
+    "RESEARCH_FEASIBILITY_SPIKE",
+    "ROADMAP_BUILDING",
+    "SPRINT_BACKLOG_REFINEMENT",
+    "IN_PROGRESS",
+    "ARCHITECTURE_DESIGN",
+    "DEV_EXECUTION",
+    "CODE_REVIEW",
+    "STAGING_DEPLOYMENT",
+    "QA_AUTOMATION",
+    "PRODUCT_ACCEPTANCE",
+    "PRODUCTION_RELEASE",
+    "GTM_LAUNCH",
+    "CUSTOMER_FEEDBACK_COLLECTION",
+    "RETROSPECTIVE_AND_OKR_REVIEW",
+    "BLOCKED",
+    "CLOSED"
+  ],
+  "spec_status_aliases": {
+    "RESEARCH_SPIKE": "RESEARCH_FEASIBILITY_SPIKE",
+    "SPEC_REFINEMENT": "SPRINT_BACKLOG_REFINEMENT",
+    "IN_DEVELOPMENT": "DEV_EXECUTION",
+    "QA_TESTING": "QA_AUTOMATION",
+    "READY_FOR_ACCEPTANCE": "PRODUCT_ACCEPTANCE"
+  },
+  "priority_options": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+  ],
+  "priority_aliases": {
+    "normal": "MEDIUM",
+    "": "MEDIUM"
+  },
+  "agents": [
+    "ceo-agent",
+    "cmo-agent",
+    "cs-agent",
+    "chief-scientist-agent",
+    "research-scientist-agent",
+    "po-agent",
+    "ux-agent",
+    "tech-lead-agent",
+    "sm-agent",
+    "dev-agent",
+    "qa-agent",
+    "devops-agent",
+    "security-agent",
+    "agentops-agent"
+  ],
+  "labels": {
+    "marker": "autoai",
+    "type_prefix": "type:",
+    "priority_prefix": "priority:",
+    "agent_prefix": "agent:",
+    "epic_prefix": "epic:"
+  },
+  "issue": {
+    "title_prefix": "[{id}] ",
+    "body_marker": "autoai_id: {id}",
+    "close_states": [
+      "CLOSED"
+    ]
+  },
+  "iteration": {
+    "cadence_days": 7,
+    "note": "GitHub Iteration fields are configured on the project (start date + duration, created in UI or via updateProjectV2Field). The sync script never invents iteration IDs; in apply mode it only assigns an iteration option that already exists on the project."
+  },
+  "identity": {
+    "model": "two-layer: transport identity (1 credential) vs agent identity (14 logical actors) — specs.md S12.6/S12.7",
+    "transport": {
+      "recommended_option": "O2-machine-account (DECIDED by PO Gate 2 pick 2026-12-10; Option D local deferred-future)",
+      "transport_account": "<PO-created machine account username — fill at signup; patterns: autoai-startup / arielfrja-autoai / autoaistartup-bot — availability TBD by PO, do not assert free>",
+      "token": "classic PAT minted ON the machine account, scopes repo+project only, expiry <=90d, injected via GH_TOKEN env, never committed. Classic is REQUIRED: official fine-grained PAT limitations exclude repository-collaborator contributions and user-owned Projects (docs.github.com, checked 2026-12-10). Blast radius = machine account's reach only (this repo as collaborator).",
+      "project_topology": "(a) Project owned by PO user arielfrja (PO click-creates empty project), machine account invited as project collaborator Write; PO retains admin/ownership. See specs S12.6 + docs/strategy/gate2_o2_runbook.md",
+      "chosen_by_po": "O2 (Gate 2, 2026-12-10)"
+    },
+    "attribution": {
+      "agent_field": "Agent (Project field) + agent:<id> label",
+      "comment_signature": "— {agent} · AutoAiStartup",
+      "issue_body_signature": "— {agent} · AutoAiStartup",
+      "commit_author_name": "{agent} (AutoAi)",
+      "commit_trailers": [
+        "Agent: {agent}",
+        "AutoAi-Task: {id}"
+      ],
+      "branch": "autoai/{task-id-lowercase}/{slug}",
+      "title_prefix": "[{id}] ",
+      "body_marker": "autoai_id: {id}",
+      "detailed_audit": ".agile_system/agent_workspaces/<agent>/context.md + docs/meetings/"
+    },
+    "agent_apps": {
+      "_note": "Per-agent GitHub Apps (target identity architecture, PO 2026-12-11): one app per agent, pilot trio first. Apps = code/issue/PR/review identity; O2 machine PAT = Project-board transport ONLY (apps have no user-Projects permission). Keys live OUTSIDE repos (~/.config/autoai/github-apps/<agent>.pem, chmod 600, PO-placed). Matrix: templates/github-apps-matrix.json; design: docs/strategy/github-apps-per-agent.md. Example entry shape for dev-agent — copy per agent as apps land:",
+      "dev-agent": {
+        "app_slug": "autoai-dev-agent",
+        "app_id": null,
+        "client_id": null,
+        "key_env": "AUTOAI_APP_KEY_DEV_AGENT",
+        "installations": {
+          "{{TARGET_REPO_OWNER}}/{{TARGET_REPO_NAME}}": null
+        },
+        "permissions": [
+          "contents:write",
+          "issues:write",
+          "pull_requests:write",
+          "workflows:read"
+        ]
+      }
+    },
+    "rules": {
+      "assignees_for_agents": false,
+      "mentions_for_agents": false,
+      "formal_approve": "single-transport cloud: human PO only (agent review = signed COMMENT review + Status transition); local Forgejo: distinct agent users may formally approve (author-approve still refused)",
+      "branch_protection_target": "main: PR + >=1 human approval; develop: PR required, 0 approvals"
+    }
+  },
+  "notes": {
+    "source_of_truth": "After PO Gate-2 approval and Phase 1 apply, GitHub Issues + Projects v2 Status field are the task SOT. .agile_system/board.json becomes a generated read-only mirror/cache for offline ceremony runs (see specs.md S12.3).",
+    "scope_required": "O2 transport token = classic PAT on the MACHINE account with scopes repo+project (see identity.transport.token). The PO personal token (current device scopes: gist, read:org, repo, workflow — no project) is NOT used by agents and NOT widened. Before --apply the adapter verifies GH_TOKEN identity + 'project' scope via gh auth status.",
+    "agents_are_not_github_users": "Agent identity is carried by the Agent project field + agent:<id> label, enforced by the adapter/runner. GitHub assignees are NOT used for the 14 agents."
+  }
+}

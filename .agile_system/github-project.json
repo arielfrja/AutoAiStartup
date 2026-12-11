@@ -1,0 +1,267 @@
+{
+  "_secrets_note": "SSOT BOUNDARY: this file holds NON-SECRET inventory only (ids, slugs, env-var NAMES, key-file basenames). NEVER put token values, private-key contents, or any secret here. Keys live outside repos at ~/.config/autoai/github-apps/<agent>.pem (chmod 600, PO-placed); tokens are injected via env (GH_TOKEN / per-agent minting) and expire. See specs.md S12.6 SSOT subsection.",
+  "repo": "arielfrja/AutoAiStartup",
+  "project": {
+    "owner": "arielfrja",
+    "owner_type": "user",
+    "number": 1,
+    "title": "AutoAiStartup \u2014 Autonomous Enterprise Board",
+    "fields": {
+      "status": "Status",
+      "priority": "Priority",
+      "agent": "Agent",
+      "estimate": "Estimate",
+      "retry": "Retry",
+      "iteration": "Iteration"
+    }
+  },
+  "transports": {
+    "current": "O1-trial-personal",
+    "board_transport": {
+      "kind": "O2-machine-pat",
+      "machine_username": null,
+      "token_env": "GH_TOKEN",
+      "pat_expiry_date": null
+    },
+    "agent_identity": "per-agent-github-apps"
+  },
+  "identity": {
+    "agent_apps": {
+      "ceo-agent": {
+        "app_slug": "autoai-ceo-agent",
+        "app_id": 6166560,
+        "client_id": "Iv23liYc8D3swQCjtFHl",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191640550
+        },
+        "key_env": "AUTOAI_APP_KEY_CEO_AGENT",
+        "key_file": "ceo-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read"
+        }
+      },
+      "cmo-agent": {
+        "app_slug": "autoai-cmo-agent",
+        "app_id": 6166599,
+        "client_id": "Iv23li6XMhEzY9GhFHZi",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191641698
+        },
+        "key_env": "AUTOAI_APP_KEY_CMO_AGENT",
+        "key_file": "cmo-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read"
+        }
+      },
+      "cs-agent": {
+        "app_slug": "autoai-cs-agent",
+        "app_id": 6166617,
+        "client_id": "Iv23ct4XpOT9OoqTtCIo",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191642303
+        },
+        "key_env": "AUTOAI_APP_KEY_CS_AGENT",
+        "key_file": "cs-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read"
+        }
+      },
+      "chief-scientist-agent": {
+        "app_slug": "autoai-chief-scientist-agent",
+        "app_id": 6166624,
+        "client_id": "Iv23lisC0wUHk9ruCVRc",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191642692
+        },
+        "key_env": "AUTOAI_APP_KEY_CHIEF_SCIENTIST_AGENT",
+        "key_file": "chief-scientist-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read",
+          "actions": "read"
+        }
+      },
+      "research-scientist-agent": {
+        "app_slug": "autoai-research-scientist-agent",
+        "app_id": 6166647,
+        "client_id": "Iv23liszC4WgyP0Q7DLq",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191643027
+        },
+        "key_env": "AUTOAI_APP_KEY_RESEARCH_SCIENTIST_AGENT",
+        "key_file": "research-scientist-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read",
+          "actions": "read"
+        }
+      },
+      "po-agent": {
+        "app_slug": "autoai-po-agent",
+        "app_id": 6166538,
+        "client_id": "Iv23liFy8oRv8rlqSLP7",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191640026
+        },
+        "key_env": "AUTOAI_APP_KEY_PO_AGENT",
+        "key_file": "po-agent.pem",
+        "permissions": {
+          "contents": "write",
+          "issues": "write",
+          "pull_requests": "read"
+        }
+      },
+      "ux-agent": {
+        "app_slug": "autoai-ux-agent",
+        "app_id": 6166671,
+        "client_id": "Iv23li1rGx6D50O6CUSm",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191643331
+        },
+        "key_env": "AUTOAI_APP_KEY_UX_AGENT",
+        "key_file": "ux-agent.pem",
+        "permissions": {
+          "contents": "write",
+          "issues": "write",
+          "pull_requests": "read"
+        }
+      },
+      "tech-lead-agent": {
+        "app_slug": "autoai-tech-lead-agent",
+        "app_id": 6165604,
+        "client_id": "Iv23lipwzpdlncRptC14",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191617183
+        },
+        "key_env": "AUTOAI_APP_KEY_TECH_LEAD_AGENT",
+        "key_file": "tech-lead-agent.pem",
+        "permissions": {
+          "contents": "write",
+          "issues": "write",
+          "pull_requests": "write"
+        }
+      },
+      "dev-agent": {
+        "app_slug": "autoai-dev-agent",
+        "app_id": 6165504,
+        "client_id": "Iv23liafK8ynkS5wxSe3",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191615977
+        },
+        "key_env": "AUTOAI_APP_KEY_DEV_AGENT",
+        "key_file": "dev-agent.pem",
+        "permissions": {
+          "contents": "write",
+          "issues": "write",
+          "metadata": "read",
+          "pull_requests": "write"
+        }
+      },
+      "qa-agent": {
+        "app_slug": "autoai-qa-agent",
+        "app_id": 6166685,
+        "client_id": "Iv23lixlUX4au5AQhmNF",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191643767
+        },
+        "key_env": "AUTOAI_APP_KEY_QA_AGENT",
+        "key_file": "qa-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read",
+          "actions": "read",
+          "checks": "read"
+        }
+      },
+      "devops-agent": {
+        "app_slug": "autoai-devops-agent",
+        "app_id": 6165633,
+        "client_id": "Iv23li4BVzN6OeWzlnwY",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191617756
+        },
+        "key_env": "AUTOAI_APP_KEY_DEVOPS_AGENT",
+        "key_file": "devops-agent.pem",
+        "permissions": {
+          "contents": "write",
+          "issues": "write",
+          "pull_requests": "write",
+          "workflows": "write",
+          "actions": "write"
+        }
+      },
+      "sm-agent": {
+        "app_slug": "autoai-sm-agent",
+        "app_id": 6166516,
+        "client_id": "Iv23liQUA0aHC3LBEoLu",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191639478
+        },
+        "key_env": "AUTOAI_APP_KEY_SM_AGENT",
+        "key_file": "sm-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read"
+        }
+      },
+      "security-agent": {
+        "app_slug": "autoai-security-agent",
+        "app_id": 6166438,
+        "client_id": "Iv23litusBqdVoG804I9",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191637664
+        },
+        "key_env": "AUTOAI_APP_KEY_SECURITY_AGENT",
+        "key_file": "security-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read",
+          "actions": "read",
+          "checks": "read"
+        }
+      },
+      "agentops-agent": {
+        "app_slug": "autoai-agentops-agent",
+        "app_id": 6166470,
+        "client_id": "Iv23livKXLujAON8AGbd",
+        "status": "verified",
+        "installations": {
+          "arielfrja/AutoAiStartup": 191638605
+        },
+        "key_env": "AUTOAI_APP_KEY_AGENTOPS_AGENT",
+        "key_file": "agentops-agent.pem",
+        "permissions": {
+          "contents": "read",
+          "issues": "write",
+          "pull_requests": "read",
+          "actions": "read",
+          "checks": "read"
+        }
+      }
+    }
+  }
+}
