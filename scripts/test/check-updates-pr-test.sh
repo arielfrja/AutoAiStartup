@@ -22,7 +22,14 @@ cat > "$STUBBIN/gh" <<'STUB_EOF'
 #!/bin/sh
 printf 'gh %s\n' "$*" >> "@GH_LOG@"
 case "$1" in
-  api) exit 1 ;;  # offline release check -> SKIPPED
+  api)
+    case "$2" in
+      repos/*/releases/latest)
+        # TASK-C7-33: canned tag when the fixture file exists; absent => offline -> SKIPPED
+        if [ -f "@RELEASE_TAG_FILE@" ]; then cat "@RELEASE_TAG_FILE@"; exit 0; fi
+        exit 1 ;;
+      *) exit 1 ;;
+    esac ;;
   pr)
     case "$2" in
       list) cat "@PR_LIST_JSON@" 2>/dev/null || echo '[]'; exit 0 ;;
@@ -32,7 +39,8 @@ esac
 exit 0
 STUB_EOF
 PR_LIST_JSON="$TESTROOT/pr-list.json"; printf '[]\n' >"$PR_LIST_JSON"
-sed -i "s|@GH_LOG@|$GH_LOG|g; s|@PR_LIST_JSON@|$PR_LIST_JSON|g" "$STUBBIN/gh"
+RELEASE_TAG_FILE="$TESTROOT/release-tag.txt"  # created only in section [f]
+sed -i "s|@GH_LOG@|$GH_LOG|g; s|@PR_LIST_JSON@|$PR_LIST_JSON|g; s|@RELEASE_TAG_FILE@|$RELEASE_TAG_FILE|g" "$STUBBIN/gh"
 cat > "$STUBBIN/curl" <<'STUB_EOF'
 #!/bin/sh
 exit 1
@@ -75,10 +83,10 @@ make_upstream() { # $1 = dir, $2 = variant (same|diff)
 
 run_cu() { # $1 instance, $2.. args ; env controlled by caller vars
   local inst="$1"; shift
-  timeout 60 env -u GH_TOKEN -u GITHUB_TOKEN -u AUTOAI_UPDATE_PR \
+  timeout 60 env -u GH_TOKEN -u GITHUB_TOKEN -u AUTOAI_UPDATE_PR -u AUTOAI_REPO \
     PATH="$STUBBIN:/data/data/com.termux/files/usr/bin:/usr/bin:/bin" \
     HOME="$TESTROOT/fakehome" AUTOAI_ROOT="$UPSTREAM" AUTOAI_UPDATE_WORKTREE_PARENT="$TESTROOT/wts" \
-    ${AUTOAI_REPO_SET:+AUTOAI_REPO=fixture/repo} \
+    ${AUTOAI_REPO_SET:+AUTOAI_REPO=${AUTOAI_REPO_VALUE:-fixture/repo}} \
     "$BASH_BIN" "$RUN_SRC" "$inst" "$@" 2>&1
 }
 mkdir -p "$TESTROOT/fakehome"
@@ -159,6 +167,45 @@ OUT="$(run_cu "$INST" --apply)"; RC=$?
 grep -q "ceremony v2" "$INST/scripts/ceremony.sh"; check "apply-updates-tree-directly" $?
 grep -q '"TASK-X"' "$INST/.agile_system/board.json"; check "apply-state-board-untouched" $?
 git -C "$INST" branch -a | grep -q "agentops/update-"; [ $? -ne 0 ]; check "apply-no-update-branch" $?
+
+# ------------------------------------------- (f) resolve_repo .git strip ---
+echo "--- [f] resolve_repo strips .git suffix / trailing slash (TASK-C7-33) ---"
+printf 'v0.1.0\n' >"$RELEASE_TAG_FILE"  # canned tag == fixture VERSION -> up-to-date line, no REMOTE_TAG side effects
+INST="$TESTROOT/inst-f"; UPSTREAM="$TESTROOT/up-same"
+make_instance "$INST"
+AUTOAI_REPO_SET=
+for spec in \
+  "ssh-git|git@github.com:fixture-owner/fixture-repo.git" \
+  "ssh-plain|git@github.com:fixture-owner/fixture-repo" \
+  "https-git|https://github.com/fixture-owner/fixture-repo.git" \
+  "https-plain|https://github.com/fixture-owner/fixture-repo" \
+  "https-git-slash|https://github.com/fixture-owner/fixture-repo.git/" \
+  "https-slash|https://github.com/fixture-owner/fixture-repo/" ; do
+  label="${spec%%|*}"; url="${spec#*|}"
+  git -C "$INST" remote set-url origin "$url"
+  : >"$GH_LOG"
+  OUT="$(run_cu "$INST" --check)"; RC=$?
+  [ "$RC" = "0" ]; check "resolve-$label-exit-0" $?
+  grep -q "gh api repos/fixture-owner/fixture-repo/releases/latest" "$GH_LOG"; check "resolve-$label-gh-slug-clean" $?
+  grep -q "fixture-repo.git" "$GH_LOG"; [ $? -ne 0 ]; check "resolve-$label-no-git-suffix" $?
+  printf '%s' "$OUT" | grep -q "release: fixture-owner/fixture-repo @ v0.1.0 (up to date"; check "resolve-$label-release-line-clean" $?
+done
+# non-GitHub remote: unresolved -> graceful SKIPPED, no release call at all
+git -C "$INST" remote set-url origin "https://gitlab.example.com/fixture-owner/fixture-repo.git"
+: >"$GH_LOG"
+OUT="$(run_cu "$INST" --check)"; RC=$?
+[ "$RC" = "0" ]; check "resolve-nongithub-exit-0" $?
+printf '%s' "$OUT" | grep -q "release: SKIPPED (no GitHub repo"; check "resolve-nongithub-skipped" $?
+grep -q "releases/latest" "$GH_LOG"; [ $? -ne 0 ]; check "resolve-nongithub-no-release-call" $?
+# AUTOAI_REPO override: .git + trailing slash stripped defensively (choice in resolve_repo)
+AUTOAI_REPO_SET=1; AUTOAI_REPO_VALUE='fixture-owner/fixture-repo.git/'
+: >"$GH_LOG"
+OUT="$(run_cu "$INST" --check)"; RC=$?
+[ "$RC" = "0" ]; check "resolve-env-repo-git-exit-0" $?
+grep -q "gh api repos/fixture-owner/fixture-repo/releases/latest" "$GH_LOG"; check "resolve-env-repo-git-stripped" $?
+printf '%s' "$OUT" | grep -q "release: fixture-owner/fixture-repo @ v0.1.0 (up to date"; check "resolve-env-repo-git-release-line" $?
+AUTOAI_REPO_SET=1; AUTOAI_REPO_VALUE='fixture/repo'
+rm -f "$RELEASE_TAG_FILE"
 
 echo "=== check-updates-pr-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
