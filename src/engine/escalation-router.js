@@ -3,21 +3,32 @@
  *
  * Multi-Tier Cognitive Escalation Router
  *
- * Dynamically routes tasks to appropriate model tiers based on:
- * - Agent role complexity requirements
- * - Consecutive failure count (escalation on repeated failure)
+ * Advisory tier tagging (CEO ruling TASK-C7-42/R-9, 2026-12-12):
+ * resolves an escalation-severity tier label from agent role +
+ * consecutive failure count. Tier labels are consumed by ceremony-run
+ * for retry / halt / log decisions (monotone escalation since
+ * TASK-C7-35; Gate-4 subsystem halt since TASK-C7-38) — they are
+ * explicitly NOT bound to runner/provider model selection. Model
+ * choice is ops config, not escalation policy (provider routes are
+ * fragile: TASK-C7-16 free route renamed under us, dead --pure flag).
  *
- * Design Pattern: Role-Based + Failure-Escalation Routing
- * - Prevents epistemic retry loops by escalating to stronger models
- * - Saves tokens by using weak models for simple tasks
+ * Design Pattern: Role-Based + Failure-Escalation Tagging
+ * - Prevents epistemic retry loops by escalating the tier tag (and,
+ *   at >=5 failures, halting via gate4Halt / Human Decision Gate 4)
+ * - Saves tokens indirectly: the tag gates retries instead of
+ *   blindly re-invoking at the same severity
  *
  * Zero external dependencies — pure JavaScript.
  */
 
 /**
  * Model tier definitions.
- * These are abstract labels — the actual model resolution happens
- * at the system runner level based on available models.
+ * These are abstract advisory labels — escalation severity tags.
+ * No runner/provider model selection reads them (CEO ruling
+ * TASK-C7-42/R-9, 2026-12-12): model choice is ops config,
+ * independent of escalation policy. Consumers (ceremony-run's
+ * invoke_agent retry loop) use the resolved tag + gate4Halt for
+ * log/retry/halt decisions only.
  *
  * @enum {string}
  */
@@ -34,7 +45,7 @@ const MODEL_TIERS = {
 
 /**
  * Default role-to-tier mapping.
- * Maps agent roles to their baseline model tier.
+ * Maps agent roles to their baseline tier tag.
  *
  * @type {Object<string, string>}
  */
@@ -102,11 +113,11 @@ const ESCALATE_TO_VERY_STRONG = 4;
 const MAX_RETRIES_BEFORE_HUMAN = 5;
 
 /**
- * Resolve the appropriate model tier for a given task.
+ * Resolve the appropriate advisory tier tag for a given task.
  *
  * @param {string} agentRole - The agent role ID (e.g., 'dev-agent')
  * @param {number} [failureCount=0] - Number of consecutive failures
- * @returns {string} The resolved model tier constant
+ * @returns {string} The resolved tier tag constant
  */
 function resolveModelTier(agentRole, failureCount = 0) {
     // Role baseline — the floor the result may never drop below.
