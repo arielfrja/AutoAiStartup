@@ -1,8 +1,13 @@
 # TASK-P1-03 — Isolated Git Ref Snapshot Checkpointing
 
+> **Status refresh 2026-12-12 (TASK-C7-41, audit R-8): DONE (checkpoint-only ruling)**
+> Implemented in base PR #32 (audit §5: R1 plumbing snapshot, R2 HEAD untouched, R3 `.backup` fallback IMPLEMENTED). R4 (ABSENT committed validation at audit time) closed post-audit by R-1 = C7-36 (#113): `scripts/test/git-snapshot-test.js` committed (ref creation, HEAD/branch/log unchanged, both fallback triggers). R5 closed by ruling: checkpoint-only - no `restoreSnapshot` export exists by design, pinned machine-checked by the C7-36 test §[0]; the Objective's 'rollback' wording is superseded by that ruling (a restore feature would need a follow-up spec with restore semantics).
+> Source: `docs/strategy/p1-p2-completeness-audit-2026-12-12.md` (TASK-C7-26 audit; verdicts per rule there). O4 KR ruling 2026-12-12: KR1 COMPLETE, KR2/KR3 PENDING (CEO closes after residual tasks land).
+
+
 - **Spec source:** `docs/strategy/board_restructure_spec.md` → TASK-P1-03
 - **Priority:** HIGH (P1 — State & Branch Integration)
-- **Status:** OPEN (READY 2026-08-09)
+- **Status:** DONE (refreshed 2026-12-12, TASK-C7-41; checkpoint-only ruling)
 - **Assignee:** devops-agent (owner) / dev-agent (implementer)
 - **Domain:** delivery payload (DevOps)
 

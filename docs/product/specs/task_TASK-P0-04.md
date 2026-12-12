@@ -1,8 +1,13 @@
 # TASK-P0-04 — CLI Install Format Transformer (install.sh)
 
+> **Status refresh 2026-12-12 (TASK-C7-41, audit R-8): DONE**
+> Implemented in base PR #32 and completed by C7-13 (#79): target-native generation for opencode/claude/aider, no `ln -s` remains in `install.sh` (grep-verified by C7-26 auditor). Audit §2: `install-formats-test.sh` 67/67 PASS. Part of O4 KR1, ruled COMPLETE 2026-12-12. No residuals open.
+> Source: `docs/strategy/p1-p2-completeness-audit-2026-12-12.md` (TASK-C7-26 audit; verdicts per rule there). O4 KR ruling 2026-12-12: KR1 COMPLETE, KR2/KR3 PENDING (CEO closes after residual tasks land).
+
+
 - **Spec source:** `docs/strategy/board_restructure_spec.md` → TASK-P0-04
 - **Priority:** HIGH (P0 — Immediate Stabilization)
-- **Status:** OPEN (READY 2026-08-09)
+- **Status:** DONE (refreshed 2026-12-12, TASK-C7-41)
 - **Assignee:** devops-agent (owner)
 - **Domain:** delivery payload (DevOps)
 

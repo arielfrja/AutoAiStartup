@@ -1,8 +1,13 @@
 # TASK-P0-03 — Containerized Prototype Execution Sandbox
 
+> **Status refresh 2026-12-12 (TASK-C7-41, audit R-8): DONE**
+> Implemented in base PR #32 (`scripts/lib/sandbox_exec.sh`: docker->podman->nerdctl probe, `--network none` in container mode) and wired into the experiments runner by C7-12 (#82). Audit §8/§2: `sandbox-exec-test.sh` 43/43 PASS. Part of O4 KR1, ruled COMPLETE 2026-12-12. Documented caveat: fallback mode cannot block network without root (in-script contract); timeout exit 124 per AC's 'fails gracefully or is blocked'. No residuals open.
+> Source: `docs/strategy/p1-p2-completeness-audit-2026-12-12.md` (TASK-C7-26 audit; verdicts per rule there). O4 KR ruling 2026-12-12: KR1 COMPLETE, KR2/KR3 PENDING (CEO closes after residual tasks land).
+
+
 - **Spec source:** `docs/strategy/board_restructure_spec.md` → TASK-P0-03
 - **Priority:** HIGH (P0 — Immediate Stabilization)
-- **Status:** OPEN (READY 2026-08-09)
+- **Status:** DONE (refreshed 2026-12-12, TASK-C7-41)
 - **Assignee:** devops-agent (owner) / chief-scientist-agent (consumer)
 - **Domain:** delivery payload (DevOps)
 
