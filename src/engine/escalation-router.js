@@ -67,10 +67,35 @@ const ROLE_TIER_MAP = {
 };
 
 /**
+ * Tier ordering for monotonic escalation (TASK-C7-35): weakest → strongest,
+ * in MODEL_TIERS definition order above. The resolved tier is always
+ * max(baseline, threshold-tier) under this ordering, so repeated failures
+ * can never downgrade a role whose baseline is already higher (e.g. a
+ * VERY_STRONG-baseline ceo-agent stays VERY_STRONG at the STRONG threshold).
+ */
+const TIER_ORDER = [
+    MODEL_TIERS.WEAK,
+    MODEL_TIERS.MEDIUM,
+    MODEL_TIERS.STRONG,
+    MODEL_TIERS.VERY_STRONG
+];
+
+/**
+ * Return whichever of two tier labels is higher under TIER_ORDER.
+ * Unknown labels rank below WEAK (defensive; callers pass known tiers).
+ */
+function higherTier(a, b) {
+    const rank = (tier) => Math.max(TIER_ORDER.indexOf(tier), 0);
+    return rank(a) >= rank(b) ? a : b;
+}
+
+/**
  * Escalation thresholds:
  *   - failureCount >= ESCALATE_TO_STRONG: Escalate from WEAK/MEDIUM to STRONG
  *   - failureCount >= ESCALATE_TO_VERY_STRONG: Escalate from STRONG to VERY_STRONG
  *   - failureCount >= MAX_RETRIES_BEFORE_HUMAN: Trigger Human Decision Gate 4
+ * Threshold tiers are floors, never ceilings: the result is
+ * max(role baseline, threshold tier) — monotonic in failureCount.
  */
 const ESCALATE_TO_STRONG = 2;
 const ESCALATE_TO_VERY_STRONG = 4;
@@ -84,34 +109,37 @@ const MAX_RETRIES_BEFORE_HUMAN = 5;
  * @returns {string} The resolved model tier constant
  */
 function resolveModelTier(agentRole, failureCount = 0) {
+    // Role baseline — the floor the result may never drop below.
+    const baseline = ROLE_TIER_MAP[agentRole] || MODEL_TIERS.WEAK;
+
     // Emergency deadlock — human escalation gate
     if (failureCount >= MAX_RETRIES_BEFORE_HUMAN) {
         console.warn(
             `[EscalationRouter] Task failed ${failureCount} times. ` +
             `Triggering Human Decision Gate 4 (Emergency Deadlock).`
         );
-        return MODEL_TIERS.VERY_STRONG;
+        return higherTier(baseline, MODEL_TIERS.VERY_STRONG);
     }
-    
-    // Escalate on repeated failure
+
+    // Escalate on repeated failure (monotone: max(baseline, threshold tier))
     if (failureCount >= ESCALATE_TO_VERY_STRONG) {
         console.warn(
             `[EscalationRouter] Task failed ${failureCount} times. ` +
             `Escalating to VERY_STRONG model tier.`
         );
-        return MODEL_TIERS.VERY_STRONG;
+        return higherTier(baseline, MODEL_TIERS.VERY_STRONG);
     }
-    
+
     if (failureCount >= ESCALATE_TO_STRONG) {
         console.warn(
             `[EscalationRouter] Task failed ${failureCount} times. ` +
             `Escalating to STRONG model tier.`
         );
-        return MODEL_TIERS.STRONG;
+        return higherTier(baseline, MODEL_TIERS.STRONG);
     }
-    
+
     // Default: role-based mapping
-    return ROLE_TIER_MAP[agentRole] || MODEL_TIERS.WEAK;
+    return baseline;
 }
 
 /**

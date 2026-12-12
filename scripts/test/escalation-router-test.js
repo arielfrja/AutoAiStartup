@@ -12,6 +12,9 @@
  *     function invoked by SM, not a seat — `*_CRITIC_LOOP` workflow states
  *     route to `agentops-agent` (STRONG), no critic role is tiered, and
  *     `workflows.json` recognizes both critic-loop states.
+ *  6. Escalation monotonicity (TASK-C7-35, C7-26 audit R-4): the result is
+ *     max(baseline, threshold tier) — failures never downgrade a
+ *     high-baseline role (pre-fix probe: ceo@2 -> tier-strong-model).
  *
  * Exit code 0 = pass, 1 = fail. Prints VERIFIED_PASS on success.
  */
@@ -83,6 +86,43 @@ try {
   assert(wf.states.QA_AUTOMATION.transitions.includes('QA_CRITIC_LOOP'),
     'QA_AUTOMATION must be able to enter QA_CRITIC_LOOP');
   console.log('[5] CRITIC_LOOP routing: agentops-agent function owner (STRONG, no critic seat); DEV/QA_CRITIC_LOOP recognized ✓');
+
+  // --- 6. Escalation monotonicity (TASK-C7-35, C7-26 audit R-4) ---
+  // Result = max(baseline, threshold tier): failures never downgrade a
+  // high-baseline role. (Pre-fix probe: ceo@2 -> tier-strong-model.)
+  for (const failures of [0, 2, 3, 5]) {
+    assert(resolveModelTier('ceo-agent', failures) === MODEL_TIERS.VERY_STRONG,
+      `ceo-agent with ${failures} failures must stay VERY_STRONG (monotone baseline floor)`);
+  }
+  for (const failures of [2, 3]) {
+    assert(resolveModelTier('security-agent', failures) === MODEL_TIERS.VERY_STRONG,
+      `security-agent with ${failures} failures must stay VERY_STRONG (monotone baseline floor)`);
+  }
+  // WEAK baselines still escalate at the STRONG threshold (existing behavior).
+  assert(resolveModelTier('sm-agent', 2) === MODEL_TIERS.STRONG,
+    'sm-agent (WEAK baseline) with 2 failures must still escalate to STRONG');
+  assert(resolveModelTier('cs-agent', 2) === MODEL_TIERS.STRONG,
+    'cs-agent (WEAK baseline) with 2 failures must still escalate to STRONG');
+  // STRONG baselines never drop below STRONG, and still reach VERY_STRONG at 4.
+  for (const failures of [2, 3]) {
+    assert(resolveModelTier('tech-lead-agent', failures) === MODEL_TIERS.STRONG,
+      `tech-lead-agent (STRONG baseline) with ${failures} failures must stay at least STRONG`);
+    assert(resolveModelTier('agentops-agent', failures) === MODEL_TIERS.STRONG,
+      `agentops-agent (STRONG baseline) with ${failures} failures must stay at least STRONG`);
+  }
+  assert(resolveModelTier('tech-lead-agent', 4) === MODEL_TIERS.VERY_STRONG,
+    'tech-lead-agent with 4 failures must escalate to VERY_STRONG');
+  // Generic invariant: resolved tier is non-decreasing in failureCount for every role.
+  const tierRank = [MODEL_TIERS.WEAK, MODEL_TIERS.MEDIUM, MODEL_TIERS.STRONG, MODEL_TIERS.VERY_STRONG];
+  for (const role of [...Object.keys(ROLE_TIER_MAP), 'unknown-role']) {
+    let prev = -1;
+    for (let failures = 0; failures <= 6; failures++) {
+      const rank = tierRank.indexOf(resolveModelTier(role, failures));
+      assert(rank >= prev, `${role} tier must be non-decreasing in failureCount (decreased at ${failures} failures)`);
+      prev = rank;
+    }
+  }
+  console.log('[6] Escalation monotonicity (TASK-C7-35): ceo@0,2,3,5 + security@2,3 stay VERY_STRONG; WEAK still escalates to STRONG@2; STRONG never drops below STRONG; all roles non-decreasing ✓');
 
   console.log('\nVERIFIED_PASS');
   process.exit(0);
