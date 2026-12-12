@@ -10,6 +10,9 @@
 # Usage: ceremony-run.sh <project_root> <name>
 # Env: OPENCODE_DRY_RUN=1 -> simulate sub-agent replies (no token spend).
 # Env: OPENCODE_BIN=<path> -> opencode binary override (first in resolution chain).
+# Env: CEREMONY_BUDGET_S=<n> -> global deadline budget seconds (default 2400, the
+# generated-wrapper timeout in schedule-ceremonies.sh; TASK-C7-21). CEREMONY_RESERVE_S
+# overrides the closure reserve (default budget/8, clamped to <=300s).
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 NAME="${2:?}"
@@ -144,6 +147,70 @@ AGENT_TIMEOUT="${CEREMONY_AGENT_TIMEOUT:-120}"  # per-agent CLI timeout (s); 120
 MODEL="${CEREMONY_MODEL:-opencode/deepseek-v4.1-flash-free}"
 OPENCODE_EXTRA="${CEREMONY_OPENCODE_EXTRA:---model $MODEL}"
 
+# ---- global ceremony deadline budget (TASK-C7-21) --------------------------
+# Generated wrappers hard-cap the whole run at 2400s (`timeout 2400`, see
+# schedule-ceremonies.sh). Before this guard the worst case was unbounded by
+# the deadline: 3 attempts x 120s + locked backoff (25s+40s) = 425s per
+# invoke, x 30 turn-loop invokes = 12,750s (>5x the wrapper cap) — a retry
+# storm got SIGTERMed mid-dispatch, before the closure summary, and the
+# wrapper's `ceremony end` closed the session over an empty/partial log.
+# Fix: ONE global deadline computed at start. Every attempt timeout is
+# clamped to the remaining window and every retry/backoff sleep counts
+# against it (elapsed tracked with the SECONDS builtin — no python/date in
+# the hot path; the scheduler env's glibc-python preload trap from C7-16
+# must stay out of invoke paths). The last CEREMONY_RESERVE_S (>=300s at the
+# default 2400s budget) is reserved for the close-out summary path: normal
+# invokes hard-stop at deadline-reserve, the closure invoke may run inside
+# the reserve down to deadline-tail_reserve, after which only cheap local
+# hooks (estimation/telemetry/workload) run. Participant-count allocation
+# (ESTIMATED_MAX_INVOKES / FAIR_SHARE_S, computed once participants are
+# known below and recorded in the run marker) sizes the worst-case invoke
+# count; pre-clamping the per-attempt timeout to that fair share (~56s at
+# defaults) was rejected — it would cut attempts below the proven model
+# startup+reply margin and break locked-DB retry recovery (ceremony-launch
+# case 8: fail, fail, succeed on attempt 3). The dynamic clamp is the hard
+# guarantee: wall-clock can never exceed the budget by construction.
+RUN_START_S=$SECONDS
+RUN_START_EPOCH="$(date +%s 2>/dev/null || echo 0)"
+CEREMONY_BUDGET_S="${CEREMONY_BUDGET_S:-2400}"
+case "$CEREMONY_BUDGET_S" in
+  ''|*[!0-9]*) CEREMONY_BUDGET_S=2400 ;;
+esac
+[ "$CEREMONY_BUDGET_S" -lt 1 ] && CEREMONY_BUDGET_S=2400
+CEREMONY_RESERVE_S="${CEREMONY_RESERVE_S:-$((CEREMONY_BUDGET_S / 8))}"
+case "$CEREMONY_RESERVE_S" in
+  ''|*[!0-9]*) CEREMONY_RESERVE_S=$((CEREMONY_BUDGET_S / 8)) ;;
+esac
+[ "$CEREMONY_RESERVE_S" -gt 300 ] && CEREMONY_RESERVE_S=300
+[ "$CEREMONY_RESERVE_S" -lt 1 ] && CEREMONY_RESERVE_S=1
+[ "$CEREMONY_RESERVE_S" -ge "$CEREMONY_BUDGET_S" ] && CEREMONY_RESERVE_S=$((CEREMONY_BUDGET_S / 2))
+[ "$CEREMONY_RESERVE_S" -lt 1 ] && CEREMONY_RESERVE_S=1
+# Tail kept after the closure invoke for cheap local hooks/board writes.
+CEREMONY_TAIL_RESERVE_S=$((CEREMONY_RESERVE_S / 5))
+[ "$CEREMONY_TAIL_RESERVE_S" -lt 1 ] && CEREMONY_TAIL_RESERVE_S=1
+[ "$CEREMONY_TAIL_RESERVE_S" -gt "$CEREMONY_RESERVE_S" ] && CEREMONY_TAIL_RESERVE_S="$CEREMONY_RESERVE_S"
+RUN_DEADLINE_EPOCH=$((RUN_START_EPOCH + CEREMONY_BUDGET_S))
+CEREMONY_INVOKE_MODE="normal"   # normal | closure (closure allowed inside reserve)
+BUDGET_EXHAUSTED_LOGGED=0
+budget_remaining_s() { printf '%s' $((CEREMONY_BUDGET_S - (SECONDS - RUN_START_S))); }
+budget_window_remaining() { # seconds until new attempts hard-stop for current mode
+  local _rem=$((CEREMONY_BUDGET_S - (SECONDS - RUN_START_S)))
+  if [ "${CEREMONY_INVOKE_MODE:-normal}" = "closure" ]; then
+    printf '%s' $((_rem - CEREMONY_TAIL_RESERVE_S))
+  else
+    printf '%s' $((_rem - CEREMONY_RESERVE_S))
+  fi
+}
+budget_log_exhausted() { # context — first caller (per process/subshell) logs the line
+  [ "${BUDGET_EXHAUSTED_LOGGED:-0}" = "1" ] && return 0
+  BUDGET_EXHAUSTED_LOGGED=1
+  local _line="[ceremony-run] BUDGET_EXHAUSTED: $1 — remaining=$(budget_remaining_s)s budget=${CEREMONY_BUDGET_S}s reserve=${CEREMONY_RESERVE_S}s mode=${CEREMONY_INVOKE_MODE:-normal}; stopping new invokes, going to closure/skip-dispatch"
+  echo "$_line" >&2
+  if [ -n "${LOG:-}" ]; then
+    { echo ""; echo "### [BUDGET_EXHAUSTED] (auto)"; echo ""; echo "$_line"; } >> "$LOG" 2>/dev/null || true
+  fi
+}
+
 # ---- leader mapping by ceremony (must match ceremony.sh) ---------
 # micro/sprint leader = sm-agent in its Delivery Orchestrator role (dispatch/state
 # only — no standup/greeting facilitation); exec_review leader = ceo-agent.
@@ -185,6 +252,37 @@ LOG="$(echo "$INTERNAL" | sed -n '3p')"
 LOG="$PROJECT/$LOG"
 mkdir -p "$(dirname "$LOG")" "$PROJECT/.agile_system/meetings"
 rm -f "$TMPSTATE"
+
+# ---- TASK-C7-21 participant allocation + run marker -----------------------
+# Worst-case invoke count from the actual participant count: turn-loop cap
+# (MAX_TOTAL_TURNS, incl. leader rounds) + one dispatch invoke per
+# participant + open + closure. FAIR_SHARE_S is the per-invoke slice of the
+# dispatch window — recorded here/marker for observability and budget
+# arithmetic (see deadline block above for why it does not pre-clamp the
+# per-attempt timeout). Counting is builtin-only (IFS split, no python).
+PARTICIPANT_COUNT=0
+if [ -n "$PARTICIPANTS" ]; then
+  IFS='|' read -ra _par_arr <<< "$PARTICIPANTS"
+  for _p in "${_par_arr[@]}"; do
+    [ -n "$_p" ] && PARTICIPANT_COUNT=$((PARTICIPANT_COUNT + 1))
+  done
+fi
+ESTIMATED_MAX_INVOKES=$((MAX_TOTAL_TURNS + PARTICIPANT_COUNT + 2))
+FAIR_SHARE_S=$(((CEREMONY_BUDGET_S - CEREMONY_RESERVE_S) / ESTIMATED_MAX_INVOKES))
+# Run marker (advisory): written at start, overwritten by the next run (a
+# stale marker from a crashed run is simply replaced). The loop consumes
+# the same in-memory SECONDS deadline mirrored here; the file itself is a
+# cross-process observability signal for operators/dashboards. It is NOT
+# the single-instance authority — the flock on FD 9 above (TASK-C7-16) is:
+# a skipped concurrent firing exits before this point and never touches
+# the holder's marker.
+{
+  printf '{"started_at":%s,"budget_s":%s,"deadline_at":%s,"ceremony":"%s","reserve_s":%s,"tail_reserve_s":%s,"participants":%s,"estimated_max_invokes":%s,"fair_share_s":%s}\n' \
+    "$RUN_START_EPOCH" "$CEREMONY_BUDGET_S" "$RUN_DEADLINE_EPOCH" "$CEREM" \
+    "$CEREMONY_RESERVE_S" "$CEREMONY_TAIL_RESERVE_S" "$PARTICIPANT_COUNT" \
+    "$ESTIMATED_MAX_INVOKES" "$FAIR_SHARE_S"
+} > "$PROJECT/.agile_system/ceremony_run_marker.json" 2>/dev/null || true
+echo "[ceremony-run] budget: budget_s=${CEREMONY_BUDGET_S} reserve_s=${CEREMONY_RESERVE_S} tail_reserve_s=${CEREMONY_TAIL_RESERVE_S} participants=${PARTICIPANT_COUNT} estimated_max_invokes=${ESTIMATED_MAX_INVOKES} fair_share_s=${FAIR_SHARE_S} deadline_at=${RUN_DEADLINE_EPOCH}" >&2
 
 # ---- binary self-heal guard (prevents silent empty meetings) ----
 # If the resolved opencode binary (opencode.exe) is missing, attempt one
@@ -266,11 +364,21 @@ invoke_agent() { # agent prompt -> prints reply text
   # Log stderr so provider/network errors (e.g. socket closed) are visible instead of hidden.
   local errlog="${CEREMONY_ERRLOG:-$PROJECT/.agile_system/ceremony-run.err}"
   local out="" attempt=0
-  while [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ]; do
+  local _retries="${CEREMONY_AGENT_RETRIES:-3}"
+  while [ "$attempt" -lt "$_retries" ]; do
     attempt=$((attempt+1))
+    # TASK-C7-21 deadline: never start an attempt that cannot finish inside
+    # the window (normal invokes: deadline-reserve; the closure invoke:
+    # deadline-tail). The attempt timeout is clamped to what is actually
+    # left, and backoff sleeps below count against the same SECONDS window
+    # — elapsed is never reset by a retry.
+    local _win="$(budget_window_remaining)"
+    if [ "$_win" -le 0 ]; then budget_log_exhausted "$agent attempt=$attempt"; break; fi
+    local _attempt_timeout="$AGENT_TIMEOUT"
+    [ "$_attempt_timeout" -gt "$_win" ] && _attempt_timeout="$_win"
     local _err_before=0
     [ -f "$errlog" ] && _err_before=$(wc -c < "$errlog" 2>/dev/null || echo 0)
-    out="$(timeout "$AGENT_TIMEOUT" env -u LD_PRELOAD $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"
+    out="$(timeout "$_attempt_timeout" env -u LD_PRELOAD $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"
     local _seg=""
     if [ -f "$errlog" ]; then _seg="$(tail -c +$((_err_before+1)) "$errlog" 2>/dev/null || true)"; fi
     # (--auto above: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply)
@@ -294,7 +402,17 @@ invoke_agent() { # agent prompt -> prints reply text
         esac
         local _slp="${CEREMONY_RETRY_SLEEP:-15}"
         case "$_seg" in *"database is locked"*) echo "[ceremony-run] $agent attempt $attempt database is locked — extended backoff" >&2; _slp=$((_slp * attempt + 10));; esac
-        [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep "$_slp"
+        # TASK-C7-21: the backoff sleep counts against the deadline — if it
+        # would cross the window, abandon retries now (BUDGET_EXHAUSTED)
+        # instead of sleeping into the closure reserve (#66 locked backoff
+        # arithmetic itself is unchanged while budget remains).
+        if [ "$attempt" -lt "$_retries" ]; then
+          if [ "$(budget_window_remaining)" -le "$_slp" ]; then
+            budget_log_exhausted "$agent retry-backoff attempt=$attempt"
+            break
+          fi
+          sleep "$_slp"
+        fi
         ;;
       *) break ;;
     esac
@@ -386,6 +504,14 @@ declare -A AGENT_TURNS
 LEADER_ROUNDS=0
 while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
   TURNS=$((TURNS+1))
+  # TASK-C7-21: at/past deadline-reserve stop dispatching NEW turns (incl.
+  # leader-decide invokes) and go straight to closure — the reserve is for
+  # the close-out summary path, not more discussion.
+  if [ "$(budget_window_remaining)" -le 0 ]; then
+    budget_log_exhausted "turn-loop"
+    echo "[ceremony-run] BUDGET_EXHAUSTED: breaking turn loop to closure" >&2
+    break
+  fi
   PENDING="$(scan_mentions)"
   if [ -z "$PENDING" ]; then
     # no pending mentions -> leader decides next
@@ -423,6 +549,11 @@ while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
     esac
     TURNS=$((TURNS+1))
     if [ "$TURNS" -gt "$MAX_TOTAL_TURNS" ]; then echo "[ceremony-run] total turn cap hit"; break 2; fi
+    if [ "$(budget_window_remaining)" -le 0 ]; then
+      budget_log_exhausted "turn-loop:@$AG"
+      echo "[ceremony-run] BUDGET_EXHAUSTED: skipping remaining turn dispatches — breaking to closure" >&2
+      break 2
+    fi
     AC="${AGENT_TURNS[$AG]:-0}"
     if [ "$AC" -ge "$MAX_PER_AGENT" ]; then
       mark_consumed "$AG" >/dev/null
@@ -465,11 +596,17 @@ NODE
 
 # ---- phase 3: CLOSURE (always runs — idempotent: writes summary + closes board) ---
 echo "[ceremony-run] CLOSURE: $LEADER synthesizes summary + actions"
+# TASK-C7-21: the closure invoke runs INSIDE the reserve (window =
+# deadline-tail_reserve) — it is the close-out summary this reserve exists
+# for. Cheap local hooks below (estimation record-close, telemetry,
+# workload) fire regardless of budget state, after this invoke returns.
+CEREMONY_INVOKE_MODE="closure"
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
 CLOSE="$(invoke_agent "$LEADER" "You are the qa-agent. Read the FULL shared context at $LOG (the social game just played). Assess the inter-agent communication: did each agent answer their @mention, stay in character, build on the previous message, and hand off cleanly to the next? Reply with EXACTLY one line: 'QA_VERDICT: WORKS' if the chain flowed well, or 'QA_VERDICT: FAIL <short reason>' if agents missed mentions, replied empty, or broke the chain.")"
 else
 CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON.")"
 fi
+CEREMONY_INVOKE_MODE="normal"
 python3 - "$BOARD" "$CLOSE" "$(date +%Y-%m-%d_%H%M)" <<'PY'
 import json,re,sys
 p,close,closed=sys.argv[1:4]
@@ -614,6 +751,14 @@ fi
 IFS='|' read -ra PARR <<< "$PARTICIPANTS"
 for AG in "${PARR[@]}"; do
   [ -z "$AG" ] && continue
+  # TASK-C7-21 graceful degradation: RAM-pull dispatches are optional post-
+  # closure work. At/past deadline-reserve skip all remaining dispatches —
+  # closure summary and the cheap local hooks have already fired by now.
+  if [ "${BUDGET_EXHAUSTED_LOGGED:-0}" = "1" ] || [ "$(budget_window_remaining)" -le 0 ]; then
+    budget_log_exhausted "dispatch:$AG"
+    echo "[ceremony-run] BUDGET_EXHAUSTED: skipping remaining dispatches (closure summary + hooks already fired)" >&2
+    break
+  fi
   # agent id 'tech-lead-agent' -> workspace dir 'tech_lead_agent'
   WD="${AG//-/_}"
   RAM="$PROJECT/.agile_system/agent_workspaces/${WD}/context.md"
