@@ -61,6 +61,90 @@ function generateCodeSkeleton(sourceCode) {
         return o - c;
     };
 
+    // Blank out string/template/comment contents (same length preserved)
+    // so brace searches on a line are not fooled by braces inside literals
+    // (e.g. `return "}";`). Template literals are treated as opaque.
+    const maskLiterals = function (s) {
+        const out = s.split('');
+        let i = 0;
+        while (i < s.length) {
+            const c = s[i];
+            if (c === '/' && s[i + 1] === '/') {
+                for (; i < s.length; i++) out[i] = ' ';
+                break;
+            }
+            if (c === "'" || c === '"' || c === '`') {
+                const q = c;
+                out[i] = ' ';
+                i++;
+                while (i < s.length) {
+                    if (s[i] === '\\') {
+                        out[i] = ' ';
+                        if (i + 1 < s.length) out[i + 1] = ' ';
+                        i += 2;
+                        continue;
+                    }
+                    const done = s[i] === q;
+                    out[i] = ' ';
+                    i++;
+                    if (done) break;
+                }
+                continue;
+            }
+            i++;
+        }
+        return out.join('');
+    };
+
+    // Index of the '}' matching the '{' at openIdx in a masked line, or -1.
+    const matchingBrace = function (masked, openIdx) {
+        let d = 0;
+        for (let i = openIdx; i < masked.length; i++) {
+            if (masked[i] === '{') d++;
+            else if (masked[i] === '}') {
+                d--;
+                if (d === 0) return i;
+            }
+        }
+        return -1;
+    };
+
+    // Locate the first *function-body* '{' on a masked line: a block arrow
+    // (`=> {`), a function declaration/expression (`function f(...) {`), or
+    // an anchored method/constructor/get/set signature (`name(...) {`).
+    // Object-literal braces and class-body braces never match, so data
+    // blocks (`module.exports = { ... }`) and plain object literals are
+    // left untouched. Returns -1 when there is no function body on the line.
+    const findFunctionBodyBrace = function (masked) {
+        let best = -1;
+        const consider = function (idx) {
+            if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+        };
+        let m = masked.match(/=>\s*\{/);
+        if (m) consider(m.index + m[0].length - 1);
+        m = masked.match(/\bfunction\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/);
+        if (m) consider(m.index + m[0].length - 1);
+        m = masked.match(/^\s*(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/);
+        if (m && !CONTROL_KEYWORDS.has(m[1])) consider(m.index + m[0].length - 1);
+        return best;
+    };
+
+    // Single-line body strip (R-6): a kept signature line whose function
+    // body opens AND closes on the same line with non-empty content is
+    // collapsed to `signature { }<suffix>`, mirroring the multi-line
+    // contract (signature line kept, body lines dropped, closer kept).
+    // Multi-line bodies (no matching close on this line) and already-empty
+    // bodies pass through unchanged.
+    const stripSingleLineBody = function (line) {
+        const masked = maskLiterals(line);
+        const openIdx = findFunctionBodyBrace(masked);
+        if (openIdx < 0) return line;
+        const closeIdx = matchingBrace(masked, openIdx);
+        if (closeIdx < 0) return line;
+        if (masked.slice(openIdx + 1, closeIdx).trim() === '') return line;
+        return line.slice(0, openIdx + 1) + ' }' + line.slice(closeIdx + 1);
+    };
+
     // A line that opens a *data* (object-modelled assignment) block rather
     // than a code block. Only meaningful at top level (depth === 0).
     const opensDataBlock = function (t) {
@@ -82,6 +166,17 @@ function generateCodeSkeleton(sourceCode) {
         }
         // arrow with destructured params: `({a}) => {`
         if (/^\([^)]*\)\s*=>\s*\{?$/.test(t)) return true;
+        // Single-line bodies (R-6): `name(args) { ... }` and block arrows
+        // `x = (...) => { ... }` carry a signature that must survive (with
+        // the body stripped), not be dropped whole. Control-flow-led lines
+        // (`if (...) => ...`) are statements, never signatures.
+        const firstWord = (t.match(/^([A-Za-z_$][\w$]*)/) || [])[1];
+        if (!CONTROL_KEYWORDS.has(firstWord)) {
+            const masked = maskLiterals(t);
+            const mm = masked.match(/^\s*(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/);
+            if (mm && !CONTROL_KEYWORDS.has(mm[1])) return true;
+            if (/=>\s*\{/.test(masked)) return true;
+        }
         return false;
     };
 
@@ -115,11 +210,13 @@ function generateCodeSkeleton(sourceCode) {
             continue;
         }
 
-        const net = braceDelta(trimmed);
+        // Depth accounting on the masked line: braces inside strings,
+        // templates, or trailing comments must not corrupt body tracking.
+        const net = braceDelta(maskLiterals(trimmed));
 
         if (dataMode) {
             // Inside a module-level data/object literal: keep member lines.
-            skeletonLines.push(line);
+            skeletonLines.push(stripSingleLineBody(line));
             depth += net;
             if (depth === 0) dataMode = false;
             continue;
@@ -132,7 +229,7 @@ function generateCodeSkeleton(sourceCode) {
             if (trimmed.startsWith('}')) {
                 skeletonLines.push(line);
             } else if (isSignatureLine(trimmed)) {
-                skeletonLines.push(line);
+                skeletonLines.push(stripSingleLineBody(line));
             }
             depth += net;
             continue;
@@ -164,7 +261,7 @@ function generateCodeSkeleton(sourceCode) {
             trimmed.startsWith('constructor');
 
         if (isStructural) {
-            skeletonLines.push(line);
+            skeletonLines.push(stripSingleLineBody(line));
         } else if (trimmed.startsWith('}')) {
             // stray closers at top level balance the structure
             skeletonLines.push(line);
