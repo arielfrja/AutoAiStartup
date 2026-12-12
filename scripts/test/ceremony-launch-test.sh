@@ -47,6 +47,13 @@
 #     (d) budget-low marker (deadline past) -> open skipped, list still logged
 #     (e) absent marker -> list-only; ready WITH PR -> no open; dry-run -> no open
 #     (f) bash -n on ceremony-run.sh + lib/orchestrator-hook.sh
+#  16 relative-root regression (TASK-C7-34, audit R-2): fixture+real
+#     dag-validator/event-store, invoked from a different cwd with a RELATIVE
+#     project path -> $PROJECT absolutized at startup, DAG guard executes
+#     (no "skipped"), CEREMONY_CLOSED audit appends its event, estimation/
+#     telemetry/workload hooks fire with the absolute --project-root, board
+#     CLOSED, wrapper end (ceremony.sh) leaves the session IDLE; plus the
+#     absolute-path invocation regression (same asserts, $PROJ absolute).
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -559,6 +566,80 @@ unset OPENCODE_DRY_RUN
 grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-e-dry-run-no-open" $?
 grep -qF 'OPENCODE_DRY_RUN=1' "$ORCH_LOGF"; check "orch-e-dry-run-logged" $?
 unset ORCH_STUB_EXIT ORCH_STUB_STATUS OPENCODE_DRY_RUN
+
+# --------------------------------------------------------------------- 16 --
+echo "--- [16] relative-root regression (TASK-C7-34, audit R-2) ---"
+grep -qF 'PROJECT="$(cd "$PROJECT"' "$RUN_SRC"
+check "startup-absolutizes-PROJECT-before-derived-paths" $?
+CEREMONY_SRC="$REPO_ROOT/scripts/ceremony.sh"
+# Budget fixture + the REAL engine modules the DAG guard / CEREMONY_CLOSED
+# audit require() via path.join(root, ...), + a non-empty board (the guard
+# logs nothing for an empty task list). Pre-fix, a relative root collapses
+# those require()s to bare specifiers and both silently "skip".
+make_project_budget
+mkdir -p "$PROJ/src/engine"
+cp "$REPO_ROOT/src/engine/dag-validator.js" "$REPO_ROOT/src/engine/event-store.js" \
+  "$PROJ/src/engine/"
+printf '%s\n' '{"tasks":[{"id":"T-HOOK-1"},{"id":"T-HOOK-2","depends_on":["T-HOOK-1"]}]}' \
+  > "$PROJ/.agile_system/board.json"
+: > "$HOOK_CAPTURE"; : > "$PATH_CAPTURE"
+# Invoke from a DIFFERENT cwd ($TESTROOT — the project's parent, not the
+# project root and not the harness cwd) with a RELATIVE project path.
+OUT="$(cd "$TESTROOT" && timeout 60 env -u OPENCODE_BIN \
+  PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" project micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "relative-root-ceremony-exit-0" $?
+board_closed; check "relative-root-board-CLOSED" $?
+grep -q 'Dependency graph valid' "$PROJ/docs/meetings/fixture_session.md"
+check "relative-root-DAG-guard-executed" $?
+grep -q 'DAG guard skipped' "$PROJ/docs/meetings/fixture_session.md"; [ $? -ne 0 ]
+check "relative-root-no-DAG-guard-skipped" $?
+grep -qF "estimation:record-close T-HOOK-1 --project-root $PROJ" "$HOOK_CAPTURE"
+check "relative-root-estimation-hook-fired-absolute-root" $?
+grep -qF "telemetry:--project-root $PROJ" "$HOOK_CAPTURE"
+check "relative-root-telemetry-hook-fired-absolute-root" $?
+grep -qF "workload:--project-root $PROJ" "$HOOK_CAPTURE"
+check "relative-root-workload-hook-fired-absolute-root" $?
+grep -qF "board: $PROJ/" "$PROJ/docs/meetings/fixture_session.md"
+check "relative-root-derived-paths-absolute" $?
+# The CEREMONY_CLOSED audit runs in a backgrounded subshell — poll briefly
+# for its appended event file instead of assuming it beat process exit.
+AUDIT_OK=0
+for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if ls "$PROJ"/.agile_system/events/*CEREMONY_CLOSED*.json >/dev/null 2>&1; then
+    AUDIT_OK=1; break
+  fi
+  sleep 1
+done
+[ "$AUDIT_OK" = "1" ]; check "relative-root-CEREMONY_CLOSED-audit-event-appended" $?
+grep -q 'audit skipped' "$PROJ/docs/meetings/fixture_session.md"; [ $? -ne 0 ]
+check "relative-root-no-audit-skipped" $?
+# ceremony-run leaves the session IN_SESSION by design; the generated
+# wrapper's ceremony.sh end is what idles it. Run that with the same
+# relative root from the same different cwd.
+(cd "$TESTROOT" && "$BASH_BIN" "$CEREMONY_SRC" project end micro_sync >/dev/null 2>&1)
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "relative-root-wrapper-end-IDLE" $?
+
+echo "--- [16b] absolute-path invocation regression (same asserts) ---"
+make_project_budget
+mkdir -p "$PROJ/src/engine"
+cp "$REPO_ROOT/src/engine/dag-validator.js" "$REPO_ROOT/src/engine/event-store.js" \
+  "$PROJ/src/engine/"
+printf '%s\n' '{"tasks":[{"id":"T-HOOK-1"},{"id":"T-HOOK-2","depends_on":["T-HOOK-1"]}]}' \
+  > "$PROJ/.agile_system/board.json"
+: > "$HOOK_CAPTURE"; : > "$PATH_CAPTURE"
+OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "absolute-root-ceremony-exit-0" $?
+board_closed; check "absolute-root-board-CLOSED" $?
+grep -q 'Dependency graph valid' "$PROJ/docs/meetings/fixture_session.md"
+check "absolute-root-DAG-guard-executed" $?
+grep -q 'DAG guard skipped' "$PROJ/docs/meetings/fixture_session.md"; [ $? -ne 0 ]
+check "absolute-root-no-DAG-guard-skipped" $?
+grep -qF "estimation:record-close T-HOOK-1 --project-root $PROJ" "$HOOK_CAPTURE"
+check "absolute-root-estimation-hook-fired-absolute-root" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
