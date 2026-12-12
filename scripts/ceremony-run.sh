@@ -14,6 +14,28 @@ set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 NAME="${2:?}"
 STATE="$PROJECT/.agile_system/ceremony_state.json"
+# ---- scheduler-proof env normalization (TASK-C7-16) ------------------
+# Termux job-scheduler env is stripped (PATH=/usr/bin, no HOME/PREFIX in
+# some launches): opencode/python3/node discovery must not depend on it.
+_def_prefix="${PREFIX:-/data/data/com.termux/files/usr}"
+export HOME="${HOME:-${_def_prefix%/*}}"
+case ":$PATH:" in
+  *":${PREFIX:-/data/data/com.termux/files/usr}/bin:"*) ;;
+  *) export PATH="${PREFIX:-/data/data/com.termux/files/usr}/bin:$PATH" ;;
+esac
+# ---- single-instance lock (TASK-C7-16) --------------------------------
+# Overlapping firings (registration bursts / >1h runs) raced on board/state
+# writes and the opencode DB. Hold an flock for the whole run; a second
+# instance skips cleanly (exit 0). FD 9 is released on process exit.
+LOCK_FILE="$PROJECT/.agile_system/ceremony-run.lock"
+mkdir -p "${LOCK_FILE%/*}" 2>/dev/null || true
+exec 9>"$LOCK_FILE"
+if [ -e /proc/self/fd/9 ] && command -v flock >/dev/null 2>&1; then
+  if ! flock -n 9 2>/dev/null; then
+    echo "[ceremony-run] another ceremony instance holds $LOCK_FILE — skipping this firing (single-instance guard)" >&2
+    exit 0
+  fi
+fi
 # ---- opencode binary resolution (TASK-C7-15) ---------------------
 # Chain: $OPENCODE_BIN override -> `command -v opencode` ->
 # $HOME/.opencode/bin/opencode -> $PREFIX/bin/opencode. The binary path
@@ -101,11 +123,16 @@ MAX_TOTAL_TURNS="${CEREMONY_MAX_TURNS:-30}"
 MAX_PER_AGENT="${CEREMONY_MAX_PER_AGENT:-3}"
 MAX_LEADER_ROUNDS="${CEREMONY_MAX_LEADER_ROUNDS:-4}"
 AGENT_TIMEOUT="${CEREMONY_AGENT_TIMEOUT:-120}"  # per-agent CLI timeout (s); 120s = model startup ~50s + reply, keeps retries inside wrapper budget. 420s previously let ONE attempt eat the entire wrapper timeout -> runner killed -> "(no reply)"
-# Force a working model (default opencode/deepseek-v4-flash-free) and skip broken
-# MCP servers (--pure). Default google/gemini-3.5-flash hit free-tier quota -> agents
-# retry forever -> empty reply -> "(no reply)". Override with CEREMONY_MODEL if needed.
-MODEL="${CEREMONY_MODEL:-opencode/deepseek-v4-flash-free}"
-OPENCODE_EXTRA="${CEREMONY_OPENCODE_EXTRA:---pure --model $MODEL}"
+# Force a working model. C7-16 live diagnosis (2026-12-11): the current
+# opencode `run` has NO --pure flag (335 "Unrecognized flag: --pure" in
+# ceremony-run.err) AND the old default route
+# opencode/deepseek-v4-flash-free returns provider.no-route — either alone
+# guarantees "(no reply)". Default is now the verified successor route
+# opencode/deepseek-v4.1-flash-free (probe returned "pong"); --pure is gone
+# (MCP skip no longer available on run — accepted, availability first).
+# Override with CEREMONY_MODEL / CEREMONY_OPENCODE_EXTRA if needed.
+MODEL="${CEREMONY_MODEL:-opencode/deepseek-v4.1-flash-free}"
+OPENCODE_EXTRA="${CEREMONY_OPENCODE_EXTRA:---model $MODEL}"
 
 # ---- leader mapping by ceremony (must match ceremony.sh) ---------
 # micro/sprint leader = sm-agent in its Delivery Orchestrator role (dispatch/state
@@ -231,10 +258,15 @@ invoke_agent() { # agent prompt -> prints reply text
   local out="" attempt=0
   while [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ]; do
     attempt=$((attempt+1))
-    out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"  # --auto: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply
+    local _err_before=0
+    [ -f "$errlog" ] && _err_before=$(wc -c < "$errlog" 2>/dev/null || echo 0)
+    out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"
+    local _seg=""
+    if [ -f "$errlog" ]; then _seg="$(tail -c +$((_err_before+1)) "$errlog" 2>/dev/null || true)"; fi
+    # (--auto above: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply)
     case "$out" in
       *'"type":"error"'*|"") 
-        echo "[ceremony-run] $agent attempt $attempt yielded no text (provider busy/network timeout) — retrying in 15s" >&2
+        echo "[ceremony-run] $agent attempt $attempt yielded no text (provider busy/network/locked) — retrying" >&2
         # TASK-P2-02 escalation wiring: at 2/4/5 consecutive failures, log the
         # cognitive tier tag resolved by the escalation-router so an operator sees
         # "ESCALATION: ..." in the session log. Retry limits are NOT changed.
@@ -250,7 +282,9 @@ invoke_agent() { # agent prompt -> prints reply text
             fi
             ;;
         esac
-        [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep 15
+        local _slp="${CEREMONY_RETRY_SLEEP:-15}"
+        case "$_seg" in *"database is locked"*) echo "[ceremony-run] $agent attempt $attempt database is locked — extended backoff" >&2; _slp=$((_slp * attempt + 10));; esac
+        [ "$attempt" -lt "${CEREMONY_AGENT_RETRIES:-3}" ] && sleep "$_slp"
         ;;
       *) break ;;
     esac
