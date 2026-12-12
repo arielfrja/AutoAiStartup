@@ -71,7 +71,7 @@ known_command() {
 }
 known_script() {
   case "$1" in
-    ceremony.sh|ceremony-run.sh|schedule-ceremonies.sh|serve-dashboard.sh|control-tower-server.js|control-tower-server-hardened.js|feedback-ingest.sh|check-updates.sh|cleanup.sh|context-skeleton.sh|github-project-sync.js|parse-reply.py|agent-env.sh|generate-mission-page.js|github-apps-manifest.js|github-apps-token.js|github-apps-create.js|github-apps-status.js|github-apps-create-test.js|generate-mission-page-test.js) return 0 ;;
+    ceremony.sh|ceremony-run.sh|schedule-ceremonies.sh|serve-dashboard.sh|control-tower-server.js|control-tower-server-hardened.js|feedback-ingest.sh|check-updates.sh|cleanup.sh|context-skeleton.sh|github-project-sync.js|parse-reply.py|agent-env.sh|generate-mission-page.js|github-apps-manifest.js|github-apps-token.js|github-apps-create.js|github-apps-status.js|github-apps-create-test.js|generate-mission-page-test.js|clone-ci-gate.sh) return 0 ;;
     *) return 1 ;;
   esac
 }

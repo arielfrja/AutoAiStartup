@@ -21,3 +21,6 @@
 
 ## Status Rules
 - pass / fail / flaky — flaky counts as fail; investigate before CI passes
+
+## Clone-CI Standing Gate
+- QA duty (TASK-C7-24): QA runs `scripts/clone-ci-gate.sh` (fresh-clone full `scripts/test/` suite, depth-1 clone of `origin/main` or `--ref`) before approving framework PRs and at least weekly; a non-zero gate exit blocks sign-off and is filed as QA debt with repro, never silently waived.
