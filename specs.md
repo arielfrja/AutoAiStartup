@@ -753,6 +753,27 @@ To deploy this multi-agent startup enterprise within tool runners like OpenCode,
 5. **Close Recording (calibration):** On every task transition to `CLOSED`, run `node scripts/estimation-calibrate.js record-close <task-id>` (best-effort/warn-only, mirroring the audit-event precedent): it derives `actual_h` wall-clock from the `TASK_STATUS_UPDATED` event ledger (or an explicit hours argument), stamps the board, and recomputes `.agile_system/estimation_calibration.json`. Idempotent — already-recorded tasks are no-ops; never backfilled (CEO Q1/Q2).
 6. **Cadence participants (TASK-C7-28):** ceremony participants are derived per firing as `(active_agents ∩ cadence roster) ∪ (roster roles outside `active_agents` holding a READY/ACTIVE board task)` — READY/ACTIVE mirror `workload-continuity.js` (`SPRINT_BACKLOG_REFINEMENT` / `IN_PROGRESS|DEV_EXECUTION`); empty `active_agents` = full roster, empty intersection = no participants (never the full roster resurrected). Dormant on-demand roles (e.g. cmo/cs/ux in a core-11 instance) join only while they hold such a task. Implementation: `scripts/lib/ceremony-participants.sh`; reconciliation record: `docs/qa/cadence_reconcile_2026-12-12.md`.
 
+### 9.5 `src/` Module Inventory (P0-P2 specs - status as of 2026-12-12, TASK-C7-41)
+
+Authoritative per-spec dispositions live in each spec file's 2026-12-12 status block
+(`docs/product/specs/task_TASK-P0-01..04.md`, `-P1-01..03.md`, `-P2-01..02.md`), derived from the
+C7-26 completeness audit (`docs/strategy/p1-p2-completeness-audit-2026-12-12.md`). This table is the
+module-level index only; O4 KR1 = COMPLETE, KR2/KR3 = PENDING (CEO ruling 2026-12-12).
+
+| Module | Purpose | Key exports | Primary consumers | Governing spec / status |
+|---|---|---|---|---|
+| `src/engine/event-store.js` | Append-only event ledger: immutable `wx` event files under `.agile_system/events/`, chronological replay projection | `appendEvent`, `projectBoardState`, `resolveEventsDir` | `scripts/ceremony-run.sh` (`CEREMONY_CLOSED`, `DAG_INVALID` events), `scripts/github-project-sync.js` (own sync writer), `scripts/control-tower-server-hardened.js` (legacy) | TASK-P1-01 - DONE_WITH_RESIDUALS (residual TASK-C7-40/R-7 single writer) |
+| `src/engine/dag-validator.js` | Tarjan DFS cycle detection + topological sort over task `depends_on` | `validateTaskDAG`, `topologicalSort` | `scripts/ceremony-run.sh` pre-run DAG guard (advisory per C7-37: `[DAG_INVALID]`, skip-affected, topo dispatch) | TASK-P1-02 - DONE (advisory ruling C7-37 #124) |
+| `src/engine/escalation-router.js` | Role baseline tiers + failure thresholds (>=2 STRONG floor, >=4 VERY_STRONG, >=5 Gate-4 halt decision); monotone `max(baseline, threshold)` since C7-35 | `MODEL_TIERS`, `ROLE_TIER_MAP`, `resolveModelTier`, `getEscalationPath`, `gate4Halt`, `MAX_RETRIES_BEFORE_HUMAN` | `scripts/ceremony-run.sh` `invoke_agent` retry loop (tier tag + Gate-4 subsystem halt since C7-38) | TASK-P2-02 - DONE_WITH_RESIDUALS (residual TASK-C7-42/R-9 tier-to-model binding) |
+| `src/engine/estimation-calibration.js` | Pure estimation calibration: ledger-derived `actual_h`, clamp [0.25, 4.0], type->agent->global fallback, store v2 recomputed from board (never incrementally appended) | `MIN_SAMPLES`, `CLAMP_MIN/MAX`, `round2`, `clampFactor`, `emptyStore`, `normalizeStore`, `computeCalibration`, `factorFor`, `factorForRecord`, `adjustedEstimate`, `deriveActualFromEvents` | `scripts/estimation-calibrate.js` (record-close hook, §9.4 item 5) | EPIC-1785776802709-02-T1 plan - DONE (not a P-spec) |
+| `src/utils/atomic-io.js` | Corruption-proof JSON persistence: exclusive directory lock (5x200ms backoff), write-temp + fsync + atomic rename | `readJsonSafe`, `writeJsonAtomic` | `scripts/control-tower-server-hardened.js`, `scripts/github-project-sync.js`, `scripts/estimation-calibrate.js`, `scripts/telemetry-derive.js` | TASK-P0-01 - DONE |
+| `src/utils/ast-pruner.js` | Code skeletonizer: strips implementation bodies (incl. single-line bodies since C7-39), keeps signatures/imports/exports/comments; character savings % | `generateCodeSkeleton`, `estimateTokenSavings` | `scripts/context-skeleton.sh`, `templates/skills/context_loader.md` | TASK-P2-01 - DONE |
+| `src/recovery/git-snapshot.js` | Isolated checkpointing: git plumbing (`write-tree`/`commit-tree`/`update-ref refs/auto-snapshots/...`), HEAD untouched; `.backup/` folder fallback | `createIsolatedSnapshot`, `listSnapshots` | `scripts/ceremony-run.sh` phase 3.7 (best-effort) | TASK-P1-03 - DONE (checkpoint-only ruling C7-36 #113; no `restoreSnapshot` by design) |
+
+Note: the remaining Phase-0 deliverables live outside `src/` by design - TASK-P0-02
+`scripts/control-tower-server-hardened.js`, TASK-P0-03 `scripts/lib/sandbox_exec.sh`, TASK-P0-04
+`install.sh` (all DONE per their spec-file status blocks).
+
 ## 10. Customer Feedback Intake
 
 Feedback from customers (bugs, reviews, feature requests, support, praise) enters the enterprise
