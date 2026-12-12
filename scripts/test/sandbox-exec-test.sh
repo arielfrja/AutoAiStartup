@@ -48,13 +48,28 @@ cleanup_root() { rm -rf -- "$TESTROOT"; }
 trap cleanup_root EXIT
 
 # Poisoned parent env — scrubbed children must NEVER see these values/names.
-export AUTOAI_APP_KEY_FAKE=FAKESECRET-C7-12-aaa
-export AUTOAI_APP_KEY_DEV_AGENT=FAKESECRET-C7-12-bbb
-export GH_TOKEN=parentsecret-C7-12-ccc
-export GITHUB_TOKEN=parentsecret-C7-12-ddd
-export FAKE_APP_TOKEN=toksecret-C7-12-eee
-export MY_SECRET_VALUE=shhsecret-C7-12-fff
-export MY_NEEDED_VAR=needed-value-C7-12
+# TASK-C7-32 (GitGuardian FP, issue #96): VALUES are low-entropy obvious
+# dummies with no secret-like substrings, so entropy detectors do not trip
+# on future diffs. Env var NAMES keep their scrub semantics (*_TOKEN,
+# AUTOAI_APP_KEY_*, MY_SECRET_VALUE) — only the values changed.
+export AUTOAI_APP_KEY_FAKE=dummy-not-real-1
+export AUTOAI_APP_KEY_DEV_AGENT=dummy-not-real-2
+export GH_TOKEN=dummy-not-real-3
+export GITHUB_TOKEN=dummy-not-real-4
+export FAKE_APP_TOKEN=dummy-not-real-5
+export MY_SECRET_VALUE=dummy-not-real-6
+export MY_NEEDED_VAR=dummy-not-real-7
+
+# TASK-C7-32 regression guard: poisoned values must match the low-entropy
+# dummy allowlist exactly (documents intent; prevents reintroduction of
+# secret-like dummy values when this fixture is next edited).
+DUMMY_ALLOWLIST=" dummy-not-real-1 dummy-not-real-2 dummy-not-real-3 dummy-not-real-4 dummy-not-real-5 dummy-not-real-6 dummy-not-real-7 "
+GUARD_LEAK=0
+for v in "$AUTOAI_APP_KEY_FAKE" "$AUTOAI_APP_KEY_DEV_AGENT" "$GH_TOKEN" "$GITHUB_TOKEN" "$FAKE_APP_TOKEN" "$MY_SECRET_VALUE" "$MY_NEEDED_VAR"; do
+  case "$DUMMY_ALLOWLIST" in *" $v "*) ;; *) GUARD_LEAK=1 ;; esac
+  case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in *secret*|*token*|*fake*) GUARD_LEAK=1 ;; esac
+done
+[ "$GUARD_LEAK" = "0" ]; check "poisoned-dummy-values-allowlisted" $?
 
 FIX="$TESTROOT/fixtures"
 CALLER="$TESTROOT/caller-cwd"
@@ -158,7 +173,7 @@ W="$TESTROOT/w-env"
 run_runner "$W" "$FIX/envprint.sh" --timeout 10 >"$TESTROOT/d.out" 2>"$TESTROOT/d.err"; RC=$?
 [ "$RC" = "0" ]; check "envprint-exit-0" $?
 LEAK=0
-for v in FAKESECRET-C7-12-aaa FAKESECRET-C7-12-bbb parentsecret-C7-12-ccc parentsecret-C7-12-ddd toksecret-C7-12-eee shhsecret-C7-12-fff needed-value-C7-12; do
+for v in dummy-not-real-1 dummy-not-real-2 dummy-not-real-3 dummy-not-real-4 dummy-not-real-5 dummy-not-real-6 dummy-not-real-7; do
   grep -q "$v" "$TESTROOT/d.out" && LEAK=1
 done
 [ "$LEAK" = "0" ]; check "parent-secret-values-absent-from-child-env" $?
@@ -173,8 +188,8 @@ grep -q "^PATH=." "$TESTROOT/d.out"; check "child-PATH-present (allowlisted)" $?
 W="$TESTROOT/w-env-pass"
 run_runner "$W" "$FIX/envprint.sh" --timeout 10 --pass-env MY_NEEDED_VAR >"$TESTROOT/d2.out" 2>"$TESTROOT/d2.err"; RC=$?
 [ "$RC" = "0" ]; check "pass-env-run-exit-0" $?
-grep -q "^MY_NEEDED_VAR=needed-value-C7-12$" "$TESTROOT/d2.out"; check "pass-env-var-crosses-when-named" $?
-grep -q "FAKESECRET-C7-12" "$TESTROOT/d2.out"; [ $? -ne 0 ]; check "pass-env-does-not-widen-to-other-secrets" $?
+grep -q "^MY_NEEDED_VAR=dummy-not-real-7$" "$TESTROOT/d2.out"; check "pass-env-var-crosses-when-named" $?
+grep -qE "dummy-not-real-[1-6]" "$TESTROOT/d2.out"; [ $? -ne 0 ]; check "pass-env-does-not-widen-to-other-secrets" $?
 
 # ------------------------------------------------------- E. cwd confinement --
 echo "--- [E] cwd confinement (asserted per actual sandbox mode) ---"
