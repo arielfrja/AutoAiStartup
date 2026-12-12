@@ -54,6 +54,16 @@
 #     telemetry/workload hooks fire with the absolute --project-root, board
 #     CLOSED, wrapper end (ceremony.sh) leaves the session IDLE; plus the
 #     absolute-path invocation regression (same asserts, $PROJ absolute).
+#  17 relative-root siblings (TASK-C7-43, C7-34 findings): schedule- and
+#     ceremony.sh absolutize $PROJECT at startup (PR #114 idiom) —
+#     (a) schedule-ceremonies.sh with a RELATIVE root from a different cwd
+#         (stub scheduler recording argv) -> generated wrappers bake the
+#         ABSOLUTE project path (no relative leak), scheduler called with
+#         absolute --script wrapper paths, jobs 3001-3003 + timeout 2400 kept
+#     (b) ceremony.sh end with a RELATIVE root from a different cwd ->
+#         IDLE written into the CORRECT fixture ceremony_state.json
+#     (c) bash -n both scripts; nonexistent root -> clear "project not
+#         found" exit 1 from both (no phantom relative tree created)
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -640,6 +650,73 @@ grep -q 'DAG guard skipped' "$PROJ/docs/meetings/fixture_session.md"; [ $? -ne 0
 check "absolute-root-no-DAG-guard-skipped" $?
 grep -qF "estimation:record-close T-HOOK-1 --project-root $PROJ" "$HOOK_CAPTURE"
 check "absolute-root-estimation-hook-fired-absolute-root" $?
+
+# --------------------------------------------------------------------- 17 --
+echo "--- [17] relative-root siblings: schedule-ceremonies.sh + ceremony.sh (TASK-C7-43) ---"
+CEREMONY_SRC="$REPO_ROOT/scripts/ceremony.sh"
+"$BASH_BIN" -n "$SCHED_SRC"; check "c7-43-schedule-ceremonies-bash-n" $?
+"$BASH_BIN" -n "$CEREMONY_SRC"; check "c7-43-ceremony-bash-n" $?
+grep -qF 'PROJECT="$(cd "$PROJECT"' "$SCHED_SRC"
+check "c7-43-schedule-absolutizes-PROJECT-at-startup" $?
+grep -qF 'PROJECT="$(cd "$PROJECT"' "$CEREMONY_SRC"
+check "c7-43-ceremony-absolutizes-PROJECT-at-startup" $?
+
+echo "--- [17a] schedule with RELATIVE root from a different cwd bakes absolute paths ---"
+RELPROJ="$TESTROOT/relproject"
+RELPROJ_ABS="$(cd "$TESTROOT" && mkdir -p "$RELPROJ" && cd "$RELPROJ" && pwd)"
+: > "$SCHEDCAP"
+# Invoke from $TESTROOT (the fixture project's parent — a different cwd than
+# either the harness cwd or the project root) with the bare relative root
+# "relproject". The unquoted wrapper heredoc expands $PROJECT at generation
+# time, so an unabsolutized root would bake "relproject" verbatim.
+OUT="$(cd "$TESTROOT" && env PATH="$SCHEDBIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" relproject 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-43-schedule-relative-root-exit-0" $?
+for wname in micro_sync sprint_cycle exec_review; do
+  WFILE="$RELPROJ/.agile_system/ceremonies/$wname.sh"
+  [ -f "$WFILE" ]; check "c7-43-wrapper-$wname-generated" $?
+  grep -qF "\"$RELPROJ_ABS\" start \"$wname\"" "$WFILE"
+  check "c7-43-wrapper-$wname-bakes-absolute-start-path" $?
+  grep -qF "\"$RELPROJ_ABS\" end \"$wname\"" "$WFILE"
+  check "c7-43-wrapper-$wname-bakes-absolute-end-path" $?
+  grep -qF "ceremony-run.sh\" \"$RELPROJ_ABS\" \"$wname\"" "$WFILE"
+  check "c7-43-wrapper-$wname-bakes-absolute-runner-path" $?
+  grep -qF '"relproject"' "$WFILE"; [ $? -ne 0 ]
+  check "c7-43-wrapper-$wname-no-relative-project-leak" $?
+  grep -q 'timeout 2400' "$WFILE"; check "c7-43-wrapper-$wname-keeps-timeout-2400" $?
+done
+grep -qF -- "--script $RELPROJ_ABS/.agile_system/ceremonies/micro_sync.sh" "$SCHEDCAP"
+check "c7-43-scheduler-called-with-absolute-micro_sync-wrapper" $?
+grep -qF -- "--script $RELPROJ_ABS/.agile_system/ceremonies/sprint_cycle.sh" "$SCHEDCAP"
+check "c7-43-scheduler-called-with-absolute-sprint_cycle-wrapper" $?
+grep -qF -- "--script $RELPROJ_ABS/.agile_system/ceremonies/exec_review.sh" "$SCHEDCAP"
+check "c7-43-scheduler-called-with-absolute-exec_review-wrapper" $?
+grep -q -- '--script relproject/' "$SCHEDCAP"; [ $? -ne 0 ]
+check "c7-43-scheduler-no-relative-script-leak" $?
+for jid in 3001 3002 3003; do
+  grep -q -- "--job-id $jid" "$SCHEDCAP"; check "c7-43-scheduler-keeps-job-$jid" $?
+done
+grep -q -- '--persisted true' "$SCHEDCAP"; check "c7-43-scheduler-keeps-persisted-true" $?
+
+echo "--- [17b] ceremony.sh end with RELATIVE root writes IDLE into the correct fixture ---"
+make_project
+OUT="$(cd "$TESTROOT" && "$BASH_BIN" "$CEREMONY_SRC" project end micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-43-ceremony-end-relative-root-exit-0" $?
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-43-ceremony-end-writes-IDLE-to-correct-project" $?
+grep -q '"last_ceremony":"micro_sync"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-43-ceremony-end-records-ceremony-name" $?
+
+echo "--- [17c] nonexistent root -> clear error exit, no phantom relative tree ---"
+OUT="$(cd "$TESTROOT" && env PATH="$SCHEDBIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" no-such-project-xyz 2>&1)"; RC=$?
+[ "$RC" != "0" ]; check "c7-43-schedule-nonexistent-root-exits-nonzero" $?
+printf '%s' "$OUT" | grep -q 'project not found: no-such-project-xyz'
+check "c7-43-schedule-nonexistent-root-clear-error" $?
+[ ! -e "$TESTROOT/no-such-project-xyz" ]
+check "c7-43-schedule-nonexistent-root-creates-no-phantom-tree" $?
+OUT="$(cd "$TESTROOT" && "$BASH_BIN" "$CEREMONY_SRC" no-such-project-xyz end micro_sync 2>&1)"; RC=$?
+[ "$RC" != "0" ]; check "c7-43-ceremony-nonexistent-root-exits-nonzero" $?
+printf '%s' "$OUT" | grep -q 'project not found: no-such-project-xyz'
+check "c7-43-ceremony-nonexistent-root-clear-error" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

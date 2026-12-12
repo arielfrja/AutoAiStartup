@@ -7,6 +7,16 @@
 set -u
 
 PROJECT="${1:?usage: ceremony.sh <project_root> start|end|status [name]}"
+# TASK-C7-43 (C7-34 sibling finding, PR #114): absolutize $PROJECT at startup,
+# BEFORE any derived path (STATE, ACTIVE_AGENTS_FILE, log/mkdir targets). A
+# relative root resolves against the caller's cwd, so start/end could write
+# ceremony_state.json into the wrong tree when invoked (e.g. by a generated
+# wrapper firing from an arbitrary cwd) with a relative path. One
+# absolutization here fixes every downstream $PROJECT use — no per-call
+# patches. Mirrors ceremony-run.sh exactly; the cd runs in a subshell, so
+# this script's cwd is unaffected. A nonexistent root errors clearly
+# instead of silently targeting a phantom relative tree.
+PROJECT="$(cd "$PROJECT" 2>/dev/null && pwd)" || { echo "project not found: $1" >&2; exit 1; }
 ACTION="${2:?action required}"
 NAME="${3:-}"
 
