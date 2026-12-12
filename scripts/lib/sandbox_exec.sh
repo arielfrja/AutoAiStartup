@@ -10,7 +10,11 @@
 #   2. If a runtime is found AND its daemon is reachable: execute the script inside
 #      a lightweight container (--network none, --memory 512m, --cpus 1.0,
 #      read-only rootfs, tmpfs, non-root user). Repo root is mounted read-only;
-#      experiments/evaluations (if present) is mounted read-write.
+#      experiments/evaluations (if present) is mounted read-write. The host
+#      script path is translated to its container path (/repo/<relative> for
+#      a script under the mounted repo root — TASK-C7-27); a script outside
+#      the mount is REFUSED (exit 2) instead of passing a host-absolute path
+#      that cannot exist in the container.
 #   3. If no runtime, or the daemon is unreachable (common on Termux/Android where
 #      the docker CLIENT exists but no daemon can run): fall back to a
 #      timeout-bounded subprocess: `timeout <sec> python3 <script>` for .py,
@@ -75,10 +79,28 @@ if [ "$RUNTIME_OK" = 1 ]; then
   MOUNTS=( -v "$REPO_ROOT:/repo:ro" )
   [ -d "$EVAL_DIR" ] && MOUNTS+=( -v "$EVAL_DIR:/repo/experiments/evaluations:rw" )
 
-  # Interpreter inside the container
+  # TASK-C7-27 (P0-03 follow-up): translate the host script path to its
+  # container path. The repo is mounted at /repo, so a script under
+  # REPO_ROOT maps to /repo/<path-relative-to-REPO_ROOT> (prefix match on
+  # the directory boundary: "$REPO_ROOT"/* — a sibling like
+  # "<root>-evil/..." does not match). A script outside the mount has no
+  # container pathname: refuse clearly (exit 2, the sandbox usage-error
+  # contract) instead of the pre-C7-27 behaviour of passing the
+  # host-absolute path into the container, which only worked when host
+  # and container paths coincided. The fallback branch below is unchanged.
+  if [ "$REPO_ROOT" = "/" ]; then
+    SCRIPT_CONTAINER="/repo$SCRIPT_ABS"
+  else
+    case "$SCRIPT_ABS" in
+      "$REPO_ROOT"/*) SCRIPT_CONTAINER="/repo/${SCRIPT_ABS#"$REPO_ROOT"/}" ;;
+      *) echo "sandbox_exec: refusing container mode: script '$SCRIPT_ABS' is outside mounted repo root '$REPO_ROOT' (mounted at /repo) — no container path exists for it; move the script under the repo root or use a host without a reachable container runtime (fallback)" >&2; exit 2 ;;
+    esac
+  fi
+
+  # Interpreter inside the container (on the TRANSLATED path)
   case "$SCRIPT_ABS" in
-    *.py) CMD=( python3 "$SCRIPT_ABS" ) ;;
-    *)    CMD=( "$SCRIPT_ABS" ) ;;
+    *.py) CMD=( python3 "$SCRIPT_CONTAINER" ) ;;
+    *)    CMD=( "$SCRIPT_CONTAINER" ) ;;
   esac
 
   timeout "$TIMEOUT_SEC" "$RUNTIME" run --rm \
