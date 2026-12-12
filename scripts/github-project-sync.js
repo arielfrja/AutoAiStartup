@@ -218,15 +218,31 @@ function bodyHasExactMarker(body, autoaiId) {
 // The retired dashboard mutate path appended appendEvent('TASK_STATUS_UPDATED',
 // 'control-tower', {taskId, from, to}) via src/engine/event-store.js. The sync
 // adapter is synchronous (execFileSync-based), so it appends in the SAME on-disk
-// format synchronously (deviation documented in return): file
-// <ts>-TASK_STATUS_UPDATED-<id8>.json, body {eventId,eventType,timestamp,
-// agentId:'github-project-sync',payload:{taskId,from,to}}, 'wx' exclusive write.
+// format synchronously: file <ts>-TASK_STATUS_UPDATED-<id8>.json, body
+// {eventId,eventType,timestamp,agentId:'github-project-sync',payload:{taskId,from,to}},
+// 'wx' exclusive write.
 // Idempotency: a ledger reconstructed from existing events suppresses re-emission
 // when the last recorded `to` already equals the new status (no-change = nothing).
 // Append failures warn only — they never fail the sync (mutate-path precedent).
-function eventsDirFor(baseDir) { return path.join(baseDir, '.agile_system', 'events'); }
+//
+// TASK-C7-40: the writer/reader now delegate to the canonical shared ledger
+// scripts/lib/event-ledger.js (UUID8 contract: module header + specs.md §3.5).
+// Resolution is `./lib/event-ledger.js` relative to THIS script, which holds
+// in every wholesale layout: canonical repo, flat installs (opencode /
+// claude-code / aider copy scripts/lib alongside), nested-generic installs
+// (codex et al. copy the whole scripts/ tree to scripts/scripts/, preserving
+// the relative layout), and check-updates targets (scripts/lib/event-ledger.js
+// is propagated by check-updates.sh since C7-40). A standalone single-file
+// copy of just this script (the atomic-io fallback precedent above) cannot
+// resolve it, so the contract-identical shim below remains for that layout
+// only; wholesale layouts always execute the shared module.
+let ledgerLib = null;
+try { ledgerLib = require(path.join(__dirname, 'lib', 'event-ledger.js')); } catch { ledgerLib = null; }
+
+function eventsDirFor(baseDir) { return ledgerLib ? ledgerLib.resolveEventsDir(baseDir) : path.join(baseDir, '.agile_system', 'events'); }
 
 function loadStatusLedger(baseDir) {
+  if (ledgerLib) return ledgerLib.loadStatusLedger(baseDir);
   const ledger = {};
   let files = [];
   try { files = fs.readdirSync(eventsDirFor(baseDir)).sort(); } catch { return ledger; }
@@ -241,6 +257,7 @@ function loadStatusLedger(baseDir) {
 }
 
 function appendTaskStatusEventSync(baseDir, taskId, from, to) {
+  if (ledgerLib) return ledgerLib.appendTaskStatusEventSync(baseDir, taskId, from, to);
   const dir = eventsDirFor(baseDir);
   fs.mkdirSync(dir, { recursive: true });
   const ts = new Date().toISOString();
@@ -597,4 +614,4 @@ if (require.main === module) {
     .catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
 }
 
-module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine, numberFieldWrites, planPullBackfills, writeBoardAtomic };
+module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine, numberFieldWrites, planPullBackfills, writeBoardAtomic, _ledgerLib: ledgerLib };

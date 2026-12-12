@@ -250,6 +250,17 @@ All system states are maintained in strict, valid JSON files within `.agile_syst
   * `last_completed_action`: String description of last executed skill.
   * `pending_next_action`: String description of immediate action required upon resume.
 
+### 3.5 `.agile_system/events/` Event Ledger Schema (UUID8 contract, TASK-C7-40)
+
+Append-only, immutable audit ledger; the canonical implementation is `scripts/lib/event-ledger.js` (sync + async writer/reader). `src/engine/event-store.js` delegates to it when resolvable (`appendEvent`/`projectBoardState`/`resolveEventsDir`, unchanged API); `scripts/github-project-sync.js` (sync `TASK_STATUS_UPDATED` append + status ledger) and `scripts/estimation-calibrate.js` (ledger read for `deriveActualFromEvents`) call it by relative path. Standalone single-file copies that cannot resolve the shared module keep a contract-identical fallback shim (see module header).
+
+* **Directory:** `<project>/.agile_system/events/` (created on append).
+* **File name:** `<sanitizedISO>-<EVENTTYPE>-<id8>.json` — `sanitizedISO` is `new Date().toISOString()` with `:` and `.` replaced by `-` (trailing `Z` retained, e.g. `2026-12-11T11-13-45-577Z-TASK_STATUS_UPDATED-11dd6ff9.json`); `id8` is the first 8 chars of the full UUID `eventId`; `EVENTTYPE` is verbatim (`TASK_CREATED`, `TASK_STATUS_UPDATED`, `CEREMONY_CLOSED`, `DAG_INVALID`, …).
+* **Body (exact keys):** `{eventId, eventType, timestamp, agentId, payload}` written as 2-space JSON; `eventId` is the **full** UUID, `timestamp` the unsanitized ISO time, `payload` caller-shaped (sync adapter: `{taskId, from, to}`).
+* **Immutability:** exclusive `wx` create — an existing file is never overwritten; a collision (same millisecond + same id8) throws `EEXIST` and appends nothing. Append failures are warn-only at every call site (ceremony audit, sync adapter).
+* **Ordering / reading:** lexicographic file-name sort = chronological order. Readers skip non-`.json` files and corrupt JSON; a missing directory reads as an empty ledger. The sync adapter's idempotency ledger is the last `TASK_STATUS_UPDATED.to` per `payload.taskId` in that order — re-emitting the last recorded transition appends nothing.
+* **Compatibility (frozen):** this UUID8 layout is the contract — every ledger written by the legacy async (`event-store`) and sync (adapter) writers remains readable. Widening `id8` to a full UUID in file names requires a coordinated change of the single shared writer plus reader tests against old-format fixtures; never change one writer alone.
+
 ---
 
 ## 4. Advanced Memory & Context Delta Injection Rules

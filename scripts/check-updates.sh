@@ -75,6 +75,12 @@ known_script() {
     *) return 1 ;;
   esac
 }
+known_script_lib() { # $1 = basename under scripts/lib/ (TASK-C7-40)
+  case "$1" in
+    event-ledger.js) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 known_template() {
   case "$1" in
     board.json|okrs.json|workflows.json|telemetry.json|schedule.json|ceremony_state.json|system_snapshot.json|manifest.md|github-project-mapping.json|github-apps-matrix.json) return 0 ;;
@@ -151,6 +157,19 @@ sync_from_root() { # $1 = upstream root
       known_script "$base" || continue
       sync_pair "$f" "$TARGET/scripts/$base" "script"
     done
+    # scripts/lib (TASK-C7-40): the canonical UUID8 event ledger shared by
+    # github-project-sync / estimation-calibrate / event-store delegates by
+    # relative path; propagate the whitelisted lib files in the same sync
+    # run as their consumers so check-updates targets resolve the shared
+    # module instead of engaging standalone fallbacks.
+    if [ -d "$ROOT/scripts/lib" ]; then
+      for f in "$ROOT/scripts/lib/"*.js "$ROOT/scripts/lib/"*.sh; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        known_script_lib "$base" || continue
+        sync_pair "$f" "$TARGET/scripts/lib/$base" "script-lib"
+      done
+    fi
   fi
 
   # templates

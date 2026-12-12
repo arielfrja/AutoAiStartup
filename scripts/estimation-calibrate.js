@@ -43,7 +43,19 @@ function readJsonOr(file, fallback) {
   catch (e) { if (e.code === 'ENOENT') return fallback; throw e; }
 }
 
+// TASK-C7-40: ledger reads delegate to the canonical shared reader
+// scripts/lib/event-ledger.js (UUID8 contract: module header + specs.md
+// §3.5), resolved relative to this script — present in every wholesale
+// layout (canonical repo, flat installs, nested-generic installs,
+// check-updates targets with lib propagation). The inline reader below
+// remains only for standalone single-file copies (atomic-io precedent in
+// writeJsonAtomic above); it is contract-identical (sorted .json parse,
+// corrupt skipped, missing dir -> []).
+let ledgerLib = null;
+try { ledgerLib = require(path.join(__dirname, 'lib', 'event-ledger.js')); } catch { ledgerLib = null; }
+
 function loadEvents(eventsDir) {
+  if (ledgerLib) return ledgerLib.loadEvents(eventsDir);
   let files = [];
   try { files = fs.readdirSync(eventsDir).sort(); } catch { return []; }
   const out = [];
@@ -168,4 +180,4 @@ if (require.main === module) {
   main(process.argv).then(c => process.exit(c)).catch(e => { console.error(`[calibrate] ERROR: ${String(e.message || e).slice(0, 300)}`); process.exit(1); });
 }
 
-module.exports = { printReport, loadEvents };
+module.exports = { printReport, loadEvents, _ledgerLib: ledgerLib };
