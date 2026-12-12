@@ -88,7 +88,7 @@ When halted: write the decision request to `docs/strategy/user_intervention_need
 The Gauntlet loop is a **function owned by `@agentops-agent`**, invoked by you (SM) — there is no critic seat/agent. When workflow state enters a `*_CRITIC_LOOP` state (DEV_CRITIC_LOOP, QA_CRITIC_LOOP):
 
 1. Delegate to `@agentops-agent` (Gauntlet function) with: the goal, the quality bar (from board.json task), and the artifact path
-2. Gauntlet returns either **PASS** or **ONE gap** (AgentOps also records pass/gap metrics for fleet evals)
+2. Gauntlet returns either **PASS** or **ONE gap** (AgentOps appends exactly one row per invocation to `docs/agentops/gauntlet_log.md` — append-only — and records pass/gap metrics for fleet evals; do not transition past the critic-loop state until that row exists)
 3. If PASS → transition to next state (CODE_REVIEW or READY_FOR_ACCEPTANCE)
 4. If GAP → transition back to the work state (IN_DEVELOPMENT or QA_TESTING) with the single gap as context
 5. The builder fixes that one thing, then the cycle repeats via SM → Gauntlet
