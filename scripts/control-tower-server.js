@@ -1,3 +1,9 @@
+// TASK-C7-11 scope disposition: legacy fallback-only server (superseded by
+// control-tower-server-hardened.js; deleted at dashboard retirement 3d).
+// Deliberately NOT rewired to atomic-io here: this server never writes state,
+// and every surviving writer (hardened server mutate path, sync adapter pull
+// path) now persists via tmp+fsync+rename, so these lock-free static reads
+// only ever observe a complete old or new file — never a torn write.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');

@@ -14,6 +14,13 @@
  *   GET  /api/telemetry        -> telemetry JSON (atomic read)
  *   GET  /api/ceremony-state   -> ceremony state JSON (atomic read)
  *   GET  /api/events           -> SSE stream (telemetry events + 15s heartbeat)
+ *   GET  /api/session-token    -> dashboard token flow (same-origin local UI):
+ *                                returns the Bearer token the served dashboard
+ *                                presents on /api/mutate/* calls. Gated by the
+ *                                same Origin allowlist as every /api route
+ *                                (evil origin -> 403 before this handler runs);
+ *                                the server binds 127.0.0.1 only, so the token
+ *                                stays on-machine. `no-store` response.
  *  POST/PUT/DELETE /api/mutate/* -> Bearer-token protected (401) plus Origin
  *                                allowlist (403); task-status handler sanitizes
  *                                input, persists via atomic write, broadcasts
@@ -233,6 +240,18 @@ async function handleApiRequest(req, res, urlPath, cfg) {
     if (urlPath === '/api/ceremony-state') {
       const state = await readJsonSafe(cfg.ceremonyStateFile, {});
       return sendJson(res, 200, state);
+    }
+    if (urlPath === '/api/session-token') {
+      // Dashboard token flow (TASK-C7-11): the retiring dashboard had no way to
+      // acquire the Bearer token its mutate calls require. This endpoint hands
+      // the token to the same-origin local UI only — requests already passed
+      // the Origin gate above (evil origin -> 403), and the server binds
+      // 127.0.0.1, so no network exposure is added. Token is never persisted
+      // by the UI (in-memory only).
+      if (req.method !== 'GET') {
+        return sendJson(res, 405, { error: 'Method not allowed: ' + req.method + ' ' + urlPath });
+      }
+      return sendJson(res, 200, { token: cfg.apiKey, devTokenFallback: cfg.apiKey === DEV_TOKEN });
     }
     if (urlPath === '/api/events') {
       res.writeHead(200, {

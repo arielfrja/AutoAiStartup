@@ -452,6 +452,37 @@
                     return res.json();
                 };
 
+                // ---- Mutate token flow (TASK-C7-11, P0-02 remaining) ----
+                // The hardened server protects /api/mutate/* with a Bearer token;
+                // the dashboard previously had no way to acquire one. The server
+                // hands the token to this same-origin local UI via
+                // GET /api/session-token (Origin-gated, 127.0.0.1 only). The token
+                // is kept in memory only — never localStorage/sessionStorage —
+                // and re-fetched once on a 401 (e.g. after a server restart with
+                // a rotated key). No mutate UI is built here: the dashboard is
+                // being retired (3a/3b live, 3d deletion gated on founder sign-off).
+                let sessionToken = null;
+                const fetchSessionToken = async () => {
+                    const res = await fetch('/api/session-token', { cache: 'no-store' });
+                    if (!res.ok) throw new Error('HTTP ' + res.status + ' for /api/session-token');
+                    const d = await res.json();
+                    sessionToken = (d && d.token) || null;
+                    return sessionToken;
+                };
+                const mutateTaskStatus = async (taskId, status) => {
+                    const post = async (token) => fetch('/api/mutate/task-status', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+                        body: JSON.stringify({ taskId, status })
+                    });
+                    let res = post(await (sessionToken || fetchSessionToken()));
+                    res = await res;
+                    if (res.status === 401) { sessionToken = null; res = await post(await fetchSessionToken()); }
+                    if (!res.ok) throw new Error('HTTP ' + res.status + ' for /api/mutate/task-status');
+                    if (dataSource.value === 'http') await loadBoardFromHTTP();
+                    return res.json();
+                };
+
                 const applyBoard = (board) => {
                     tasks.value = Array.isArray(board.tasks) ? board.tasks : [];
                     if (Array.isArray(board.columns) && board.columns.length) {
@@ -675,7 +706,7 @@
                     selectNav, isColumnVisible, navItems, kanbanColumns, tasks, meetings, loadMeetings,
                     agentsExecutive, agentsRnD, agentsProduct, agentsDelivery, agentsFleet,
                     currentStage, activeAgentId, quotaUsage, getTasksByStatus, projectUrl,
-                    ramModal, inspectAgentRAM, saveAgentRAM
+                    ramModal, inspectAgentRAM, saveAgentRAM, mutateTaskStatus
                 };
             }
         }).mount('#app');

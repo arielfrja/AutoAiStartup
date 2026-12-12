@@ -39,6 +39,25 @@ const ROOT = path.join(__dirname, '..');
 
 function readJson(p) { return JSON.parse(fs.readFileSync(p, 'utf8')); }
 
+// Board-mirror writes go through src/utils/atomic-io.js (TASK-C7-11): the
+// previous hand-rolled tmp+rename used a predictable pid-only tmp name with
+// no lock, fsync, or JSON validation. When the installed layout lacks src/
+// (standalone script copies), fall back to tmp+rename+fsync locally with a
+// random tmp suffix — same house pattern as estimation-calibrate.js. Note the
+// fallback writes 1-space indent + trailing newline (legacy mirror format);
+// the atomic-io path writes its canonical 2-space form. Both are plain JSON
+// for every consumer; only the pull path writes the board.
+let atomicWriteJson = null;
+try { atomicWriteJson = require(path.join(ROOT, 'src', 'utils', 'atomic-io.js')).writeJsonAtomic; } catch { atomicWriteJson = null; }
+async function writeBoardAtomic(boardPath, board) {
+  if (atomicWriteJson) { await atomicWriteJson(boardPath, board); return; }
+  const tmp = `${boardPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(fd, JSON.stringify(board, null, 1) + '\n', 'utf-8'); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, boardPath);
+}
+
 function hasPlaceholder(v) { return typeof v === 'string' && v.includes('{{'); }
 
 // Merge template defaults <- instance config <- env repo override; stamp resolution.
@@ -306,7 +325,7 @@ function fetchProjectItems(mapping, projectNumber) {
   }).filter(i => i.taskId);
 }
 
-function applyPull({ board, boardPath, projectRoot, mapping, projectNumber }) {
+async function applyPull({ board, boardPath, projectRoot, mapping, projectNumber }) {
   const items = fetchProjectItems(mapping, projectNumber);
   const changes = planPullChanges(board, items);
   const backfills = planPullBackfills(board, items);
@@ -323,9 +342,7 @@ function applyPull({ board, boardPath, projectRoot, mapping, projectNumber }) {
     t.state = ch.to;
     if (ch.to === 'CLOSED') t.closed_at = now; else delete t.closed_at;
   }
-  const tmp = `${boardPath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(board, null, 1) + '\n');
-  fs.renameSync(tmp, boardPath);
+  await writeBoardAtomic(boardPath, board);
   return changes;
 }
 
@@ -454,7 +471,7 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
   return { created, updated, failed };
 }
 
-function main(argv) {
+async function main(argv) {
   let projectRoot = ROOT;
   let boardPath = null;
   let mappingPath = path.join(ROOT, 'templates', 'github-project-mapping.json');
@@ -563,7 +580,7 @@ function main(argv) {
     return 2;
   }
   if (pull) {
-    const changes = applyPull({ board, boardPath, projectRoot, mapping, projectNumber });
+    const changes = await applyPull({ board, boardPath, projectRoot, mapping, projectNumber });
     console.log(`[pull] changed=${changes.length} ${changes.map(c => `${c.taskId}:${c.from}->${c.to}`).join(', ')}`);
     return 0;
   }
@@ -574,7 +591,9 @@ function main(argv) {
 }
 
 if (require.main === module) {
-  process.exit(main(process.argv));
+  main(process.argv)
+    .then(code => process.exit(code))
+    .catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
 }
 
-module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine, numberFieldWrites, planPullBackfills };
+module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine, numberFieldWrites, planPullBackfills, writeBoardAtomic };

@@ -122,8 +122,17 @@ async function writeJsonAtomic(filePath, data) {
         const tempPath = filePath + '.tmp.' + randomSuffix;
         
         const json = JSON.stringify(data, null, 2);
-        fs.writeFileSync(tempPath, json, 'utf-8');
-        
+
+        // Write + fsync the temp file before rename, so a crash/power loss
+        // after the rename cannot expose a zero-filled or torn target file.
+        const fd = fs.openSync(tempPath, 'w');
+        try {
+            fs.writeFileSync(fd, json, 'utf-8');
+            fs.fsyncSync(fd);
+        } finally {
+            fs.closeSync(fd);
+        }
+
         // Verify the written file is valid JSON
         const verification = fs.readFileSync(tempPath, 'utf-8');
         try {
@@ -132,9 +141,16 @@ async function writeJsonAtomic(filePath, data) {
             fs.unlinkSync(tempPath);
             throw new Error(`[atomic-io] Verification failed — written file is not valid JSON: ${verifyErr.message}`);
         }
-        
+
         // Atomic rename: overwrite target atomically
         fs.renameSync(tempPath, filePath);
+
+        // Best-effort directory fsync so the rename itself is durable.
+        // Some filesystems/platforms reject directory fsync — non-fatal.
+        try {
+            const dirFd = fs.openSync(dir, 'r');
+            try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+        } catch { /* directory fsync unsupported here — rename already landed */ }
     } catch (err) {
         throw new Error(`[atomic-io] Atomic write failed for ${filePath}: ${err.message}`);
     } finally {
