@@ -438,7 +438,7 @@ The system operates fully autonomously by default, halting only at four explicit
 1. **Initial Seed Vision Gate:** Human founder enters seed concept and initial constraints in `docs/strategy/user_intent_raw.md`.
 2. **External Financial & Legal Actions Gate:** Human authorization required before purchasing paid domain names, subscribing to non-approved paid cloud infrastructure, or binding live production bank/payment accounts.
 3. **Fundamental Strategic Pivot Gate:** CEO Agent determines core product failure and recommends a complete product pivot exceeding original OKRs.
-4. **Emergency Deadlock Gate:** Triggered when `retry_count` in `board.json` reaches 5 on a single task due to repeated Dev/QA failures, and Tech Lead cannot resolve the architectural conflict.
+4. **Emergency Deadlock Gate (subsystem halt):** Triggered when consecutive failures reach 5 on a single task/agent loop (`failureCount >= 5` in the escalation router / ceremony invoke retry loop; the `retry_count >= 5` board analog) due to repeated Dev/QA failures, and Tech Lead cannot resolve the architectural conflict. At trigger the affected agent/task loop stops retrying — that subsystem pauses; a Gate-4 entry is appended to `docs/strategy/user_intervention_needed.md` — and the ceremony **continues** with the other agents and closes normally (a full-ceremony halt is rejected for 24/7 unattended resilience; TASK-C7-38 CEO ruling). **Resume:** founder/SM clears the Gate-4 entry after fixing the underlying failure, then re-dispatches the paused agent/task; no ceremony-wide restart is required.
 
 When a gate is triggered, the system writes the exact issue context to `docs/strategy/user_intervention_needed.md` and pauses the affected subsystem until human input is received.
 

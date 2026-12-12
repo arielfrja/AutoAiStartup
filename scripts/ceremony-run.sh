@@ -366,8 +366,58 @@ ctx_append() { # speaker body
   } >> "$LOG"
 }
 
+# ---- TASK-C7-38 Gate-4 subsystem halt (audit R-5, CEO ruling) ------------
+# Distinct invoke_agent return code for a Gate-4 halt. Callers capture the
+# reply via $(...) and continue dispatching other agents on an empty/
+# "(no reply)" reply (existing behavior — no dispatch restructuring); the
+# participant dispatch sites below also log rc==GATE4_HALTED_RC explicitly
+# as "agent unavailable, continue with others". It is NOT a ceremony
+# failure: the ceremony continues and closes normally.
+GATE4_HALTED_RC=86
+
+# Append ONE Gate-4 entry per ceremony+agent to the intervention file
+# (append-only: prior gates are never overwritten). Idempotency key is the
+# leading HTML-comment marker line `gate4_halt ceremony=<name> agent=<id>`
+# — file-based (not a shell variable) because invoke_agent always runs in
+# a $(...) subshell, so in-memory state cannot survive between turns.
+# Args: agent ceremony task failures sanitized_err_excerpt
+gate4_append_intervention() {
+  local _g_agent="$1" _g_cerem="$2" _g_task="$3" _g_fail="$4" _g_err="$5"
+  local _g_file="$PROJECT/docs/strategy/user_intervention_needed.md"
+  local _g_marker="<!-- gate4_halt ceremony=${_g_cerem} agent=${_g_agent} -->"
+  mkdir -p "$(dirname -- "$_g_file")" 2>/dev/null || return 0
+  if [ -f "$_g_file" ] && grep -Fq -- "$_g_marker" "$_g_file" 2>/dev/null; then
+    return 0
+  fi
+  if [ ! -f "$_g_file" ]; then
+    printf '# Human Intervention Required\n' > "$_g_file" 2>/dev/null || return 0
+  fi
+  {
+    echo ""
+    echo "---"
+    echo ""
+    echo "## Gate 4 — EMERGENCY DEADLOCK (subsystem halt) — $(date '+%Y-%m-%d')"
+    echo ""
+    echo "$_g_marker"
+    echo ""
+    echo "- **Gate type:** EMERGENCY_DEADLOCK_5_LOOPS (Gate 4, specs.md §7; TASK-C7-38 CEO subsystem-halt ruling)"
+    echo "- **Date:** $(date '+%Y-%m-%d_%H%M')"
+    echo "- **Ceremony:** $_g_cerem"
+    echo "- **Agent:** $_g_agent"
+    echo "- **Task:** $_g_task"
+    echo "- **Failures:** $_g_fail (failures=$_g_fail)"
+    echo "- **Last error (sanitized, ≤200 chars):** $_g_err"
+    echo ""
+    echo "## Context"
+    echo "- $_g_agent reached failures=$_g_fail consecutive failures in ceremony $_g_cerem (task=$_g_task); Gate-4 subsystem halt: this agent/task invocation stopped retrying. Subsystem paused, ceremony continued — other agents were dispatched and the ceremony closed normally (no full-ceremony halt, TASK-C7-38 CEO ruling)."
+    echo ""
+    echo "## How to Resume"
+    echo "- Founder/SM clears this Gate-4 entry after fixing the underlying failure (provider/model/agent configuration), then re-dispatches $_g_agent for $_g_task. No ceremony-wide restart is required; the paused subsystem resumes on re-dispatch."
+  } >> "$_g_file" 2>/dev/null || true
+}
+
 # invoke one agent via CLI, capture reply text (retries transient provider 503s)
-invoke_agent() { # agent prompt -> prints reply text
+invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate-4 halt
   local agent="$1" prompt="$2"
   if [ "${OPENCODE_DRY_RUN:-0}" = "1" ]; then
     echo "[dry-run:$agent] Acknowledged. Done: reviewed shared context. Doing: aligned with ceremony plan. Blocked: none."
@@ -376,7 +426,16 @@ invoke_agent() { # agent prompt -> prints reply text
   # Log stderr so provider/network errors (e.g. socket closed) are visible instead of hidden.
   local errlog="${CEREMONY_ERRLOG:-$PROJECT/.agile_system/ceremony-run.err}"
   local out="" attempt=0
-  local _retries="${CEREMONY_AGENT_RETRIES:-3}"
+  local _gate4_halted=0 _gate_decision="" _gate_task="" _gate_err="" _scr_dir=""
+  _scr_dir="${_CER_SCRIPT_DIR:-}"
+  [ -n "$_scr_dir" ] || _scr_dir="$(dirname "$0")"
+  # Default retries 5 (was 3): the Gate-4 threshold is 5 consecutive
+  # failures, so a default of 3 could never reach it (TASK-C7-38). The
+  # C7-21 deadline clamp still bounds wall-clock per attempt/backoff, and
+  # transient recovery (locked-DB case: succeeds on attempt 3) is
+  # unchanged — halt only fires when failures actually reach 5, and then
+  # stops any retries beyond the threshold immediately.
+  local _retries="${CEREMONY_AGENT_RETRIES:-5}"
   while [ "$attempt" -lt "$_retries" ]; do
     attempt=$((attempt+1))
     # TASK-C7-21 deadline: never start an attempt that cannot finish inside
@@ -412,6 +471,59 @@ invoke_agent() { # agent prompt -> prints reply text
             fi
             ;;
         esac
+        # TASK-C7-38 Gate-4 subsystem halt (CEO ruling, audit R-5): consult
+        # the escalation-router halt decision at EVERY failure count. On
+        # halt: stop retrying THIS invocation (break — cheaper than the
+        # backoff/retries it replaces, and inside the C7-21 deadline by
+        # construction), log [GATE4_HALTED] to the session log, append the
+        # (idempotent) Gate-4 entry to user_intervention_needed.md, and
+        # return GATE4_HALTED_RC after parse-reply below. The ceremony
+        # continues with other agents; warn-only escalation above at
+        # 2/4 is preserved unchanged. Router resolution: project copy
+        # first (absolutized $PROJECT, C7-34), else the sibling copy next
+        # to this script; if neither yields a decision (node/router
+        # unavailable), fall back to the specs §7 threshold attempt>=5.
+        _gate_decision="$(node -e '
+          const fs = require("fs");
+          const cands = [process.argv[1], process.argv[2]];
+          const p = cands.find(c => { try { return !!(c && fs.existsSync(c)); } catch (e) { return false; } });
+          if (!p) { process.stdout.write(""); process.exit(0); }
+          const m = require(p);
+          if (typeof m.gate4Halt !== "function") { process.stdout.write(""); process.exit(0); }
+          const d = m.gate4Halt(process.argv[3], Number(process.argv[4]));
+          process.stdout.write(d && d.halt ? "1" : "0");
+        ' "$PROJECT/src/engine/escalation-router.js" "$_scr_dir/../src/engine/escalation-router.js" "$agent" "$attempt" 2>/dev/null || true)"
+        if [ -z "$_gate_decision" ] && [ "$attempt" -ge 5 ]; then _gate_decision="1"; fi
+        if [ "$_gate_decision" = "1" ]; then
+          _gate4_halted=1
+          # Task id if known: explicit caller env wins; else the first
+          # non-CLOSED board task assigned to this agent; else "unknown".
+          if [ -n "${CEREMONY_GATE4_TASK_ID:-}" ]; then
+            _gate_task="$CEREMONY_GATE4_TASK_ID"
+          else
+            _gate_task="$(node -e '
+              const fs = require("fs");
+              let out = "unknown";
+              try {
+                const b = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const ag = process.argv[2];
+                const t = (b.tasks || []).find(x => x && x.id && (x.assignee || x.assigned_agent || "") === ag && String(x.state || x.status || "").toUpperCase() !== "CLOSED");
+                if (t) out = String(t.id);
+              } catch (e) { /* board unreadable -> unknown */ }
+              process.stdout.write(out);
+            ' "$PROJECT/.agile_system/board.json" "$agent" 2>/dev/null || true)"
+          fi
+          [ -n "$_gate_task" ] || _gate_task="unknown"
+          _gate_task="$(printf '%s' "$_gate_task" | sed -E 's/[^A-Za-z0-9_.-]/_/g')"
+          # Last error excerpt: this attempt's captured stderr segment only,
+          # flattened, token-shaped material redacted, capped at 200 chars.
+          _gate_err="$(printf '%s' "${_seg:-}" | tr '\n\r\t' '   ' | sed -E 's/(gho_|github_pat_|ghp_|Bearer[[:space:]]+)[A-Za-z0-9_.-]+/\1<redacted>/g; s/[A-Za-z0-9_-]{40,}/<redacted>/g' | cut -c1-200)"
+          [ -n "$_gate_err" ] || _gate_err="(no stderr captured for failing attempt)"
+          echo "[ceremony-run] GATE4_HALTED: $agent task=$_gate_task failures=$attempt — subsystem halt (TASK-C7-38): stopping retries for this invocation, ceremony continues with other agents" >&2
+          { echo ""; echo "### [GATE4_HALTED] $agent task=$_gate_task failures=$attempt"; echo ""; echo "**Gate-4 subsystem halt (TASK-C7-38): $agent stopped retrying after $attempt consecutive failures — subsystem paused, ceremony continued with other agents. See docs/strategy/user_intervention_needed.md.**"; } >> "$LOG" 2>/dev/null || true
+          gate4_append_intervention "$agent" "${CEREM:-$NAME}" "$_gate_task" "$attempt" "$_gate_err"
+          break
+        fi
         local _slp="${CEREMONY_RETRY_SLEEP:-15}"
         case "$_seg" in *"database is locked"*) echo "[ceremony-run] $agent attempt $attempt database is locked — extended backoff" >&2; _slp=$((_slp * attempt + 10));; esac
         # TASK-C7-21: the backoff sleep counts against the deadline — if it
@@ -430,6 +542,13 @@ invoke_agent() { # agent prompt -> prints reply text
     esac
   done
   printf '%s\n' "$out" | python3 "$(dirname "$0")/parse-reply.py"
+  local _inv_rc=$?
+  # TASK-C7-38: a Gate-4 halt returns the distinct GATE4_HALTED_RC (agent
+  # unavailable — dispatch continues with other agents; the printed reply
+  # above is "(no reply)" for the failed invocation). Any other outcome
+  # keeps parse-reply's own status, exactly as before.
+  if [ "$_gate4_halted" = "1" ]; then return "$GATE4_HALTED_RC"; fi
+  return "$_inv_rc"
 }
 
 # scan context file: print unconsumed mentions @agent (one per line)
@@ -756,7 +875,9 @@ while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
     AGENT_TURNS[$AG]=$((AC+1))
     echo "[ceremony-run] triggering @$AG (turn $TURNS, agent turn $((AC+1)))"
     mark_consumed "$AG"
-    REPLY="$(invoke_agent "$AG" "You are the $AG agent in the $CEREM ceremony. Read the FULL shared context at $LOG (all previous messages + @mentions) and your domain files (board: .agile_system/board.json; your RAM: .agile_system/agent_workspaces/${AG//-/_}/context.md). Post your response: address what was asked of you, give your 3-point status (Done/Doing/Blocked) if relevant, and IF another participant should weigh in, tag them '@<peer> <question>' at the end. Concise, technical, no fluff. Return ONLY your message (may contain @mentions). $DAG_DISPATCH_NOTE")"
+    REPLY="$(invoke_agent "$AG" "You are the $AG agent in the $CEREM ceremony. Read the FULL shared context at $LOG (all previous messages + @mentions) and your domain files (board: .agile_system/board.json; your RAM: .agile_system/agent_workspaces/${AG//-/_}/context.md). Post your response: address what was asked of you, give your 3-point status (Done/Doing/Blocked) if relevant, and IF another participant should weigh in, tag them '@<peer> <question>' at the end. Concise, technical, no fluff. Return ONLY your message (may contain @mentions). $DAG_DISPATCH_NOTE")"; _inv_rc=$?
+    # TASK-C7-38: Gate-4 halt = agent unavailable, NOT a ceremony failure — log and continue with other agents.
+    if [ "$_inv_rc" = "$GATE4_HALTED_RC" ]; then echo "[ceremony-run] @$AG unavailable (GATE4_HALTED) — continuing with other agents" >&2; fi
     ctx_append "$AG" "$REPLY"
     append_entry "$AG" "status" "$REPLY" >/dev/null
   done
@@ -1004,7 +1125,9 @@ print("  ram digest appended (dry-run)")
 PY
     continue
   fi
-  DIGEST="$(invoke_agent "$AG" "You are $AG. The $CEREM ceremony just closed. Read the full ceremony context at $LOG. Extract ONLY the information relevant to YOUR role (decisions, actions assigned to you, dependencies, insights) and append a '## Ceremony Digest ($CEREM)' section to your RAM file at $RAM, and update 'Immediate Next Action' if it changed. Return the digest text you appended. $DAG_DISPATCH_NOTE Tasks assigned to you that are SKIPPED_THIS_CEREMONY must not be dispatched this ceremony.")"
+  DIGEST="$(invoke_agent "$AG" "You are $AG. The $CEREM ceremony just closed. Read the full ceremony context at $LOG. Extract ONLY the information relevant to YOUR role (decisions, actions assigned to you, dependencies, insights) and append a '## Ceremony Digest ($CEREM)' section to your RAM file at $RAM, and update 'Immediate Next Action' if it changed. Return the digest text you appended. $DAG_DISPATCH_NOTE Tasks assigned to you that are SKIPPED_THIS_CEREMONY must not be dispatched this ceremony.")"; _inv_rc=$?
+  # TASK-C7-38: Gate-4 halt in dispatch = agent unavailable; continue with the remaining participants.
+  if [ "$_inv_rc" = "$GATE4_HALTED_RC" ]; then echo "[ceremony-run] dispatch @$AG unavailable (GATE4_HALTED) — continuing with other agents" >&2; fi
   if [ -n "$DIGEST" ] && [ "$DIGEST" != "(no reply)" ]; then
     python3 - "$RAM" "$DIGEST" "$CEREM" <<'PY'
 import sys,datetime

@@ -74,6 +74,16 @@
 #     dispatches first, ceremony still closes + wrapper end IDLE (invoked
 #     with a RELATIVE root, C7-34 regression); (c) dangling depends_on ->
 #     dependent + its dependent skipped, others proceed, event + IDLE.
+#  19 Gate-4 subsystem halt (TASK-C7-38, audit R-5; CEO ruling): stub
+#     opencode ALWAYS fails for ONE agent (dev-agent) with
+#     CEREMONY_AGENT_RETRIES=8 -> invoke_agent consults the router at
+#     each failure and halts that invocation at failures=5 (dev stub
+#     invocations == 5 per halted turn, not 8), logs [GATE4_HALTED], and
+#     appends exactly ONE idempotent Gate-4 entry (agent+task+count,
+#     sanitized err excerpt) to docs/strategy/user_intervention_needed.md
+#     even across multiple halted turns (turn loop x2 + Phase-4 dispatch);
+#     qa-agent still dispatches (turn + RAM digest), board CLOSED, ceremony
+#     reaches IDLE via wrapper end. Subsystem halt, ceremony continues.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -863,6 +873,94 @@ check "c7-37-dangling-other-task-owner-dispatched-first" $?
 "$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" "$PROJ" end micro_sync >/dev/null 2>&1
 grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
 check "c7-37-dangling-ceremony-reaches-IDLE" $?
+
+# --------------------------------------------------------------------- 19 --
+echo "--- [19] Gate-4 subsystem halt (TASK-C7-38, audit R-5) ---"
+grep -qF 'gate4Halt' "$RUN_SRC"; check "c7-38-ceremony-consults-router-gate4Halt" $?
+grep -qF 'GATE4_HALTED_RC' "$RUN_SRC"; check "c7-38-distinct-gate4-return-code" $?
+grep -qF '### [GATE4_HALTED]' "$RUN_SRC"; check "c7-38-gate4-halted-log-line-in-source" $?
+grep -qF 'gate4_append_intervention' "$RUN_SRC"; check "c7-38-intervention-append-helper-present" $?
+
+make_project_dag "dev-agent|qa-agent" \
+  '{"tasks":[{"id":"TASK-GATE4-1","assignee":"dev-agent","state":"IN_PROGRESS"},{"id":"TASK-GATE4-2","assignee":"qa-agent","state":"IN_PROGRESS"}]}'
+cp "$REPO_ROOT/src/engine/escalation-router.js" "$PROJ/src/engine/"
+INTERV="$PROJ/docs/strategy/user_intervention_needed.md"
+[ ! -e "$INTERV" ]; check "c7-38-intervention-file-absent-before-run" $?
+GATE4_STUB_BIN="$TESTROOT/stubbin-gate4"
+GATE4_CAPTURE="$TESTROOT/gate4-capture.txt"
+mkdir -p "$GATE4_STUB_BIN"; : > "$GATE4_CAPTURE"
+cat > "$GATE4_STUB_BIN/opencode" <<'STUB_EOF'
+#!/bin/sh
+printf 'invoked:%s\n' "$*" >> "@CAP@"
+agent=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--agent" ]; then agent="$a"; fi
+  prev="$a"
+done
+case "$agent" in
+  dev-agent)
+    echo "simulated provider failure for dev-agent (stub gate4)" >&2
+    exit 1
+    ;;
+  qa-agent)
+    printf '%s\n' '{"part":{"text":"Done: reviewed. Doing: checked. Blocked: none. @dev-agent please recheck TASK-GATE4-1."}}'
+    exit 0
+    ;;
+  sm-agent)
+    case "$*" in
+      *"open the ceremony"*)
+        printf '%s\n' '{"part":{"text":"@dev-agent please start. @qa-agent please review."}}'
+        ;;
+      *)
+        printf '%s\n' '{"part":{"text":"CLOSED"}}'
+        ;;
+    esac
+    exit 0
+    ;;
+  *)
+    printf '%s\n' '{"part":{"text":"CLOSED"}}'
+    exit 0
+    ;;
+esac
+STUB_EOF
+sed -i "s|@CAP@|$GATE4_CAPTURE|g" "$GATE4_STUB_BIN/opencode"
+chmod +x "$GATE4_STUB_BIN/opencode"
+OUT="$(timeout 120 env PATH="$GATE4_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_AGENT_RETRIES=8 CEREMONY_RETRY_SLEEP=0 \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-38-ceremony-exit-0-despite-gate4-halt" $?
+board_closed; check "c7-38-board-CLOSED-after-gate4-halt" $?
+printf '%s' "$OUT" | grep -q 'GATE4_HALTED'; check "c7-38-GATE4_HALTED-in-output" $?
+printf '%s' "$OUT" | grep -qF 'unavailable (GATE4_HALTED)'; check "c7-38-agent-unavailable-continue-logged" $?
+grep -qF '### [GATE4_HALTED] dev-agent task=TASK-GATE4-1 failures=5' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-38-GATE4_HALTED-line-in-session-log-agent-task-failures5" $?
+# Halt cuts retries at 5 despite CEREMONY_AGENT_RETRIES=8: dev-agent is
+# invoked in 3 turns (2 turn-loop + 1 Phase-4 dispatch) x 5 attempts = 15.
+DEV_CALLS="$(grep -c -- '--agent dev-agent' "$GATE4_CAPTURE" 2>/dev/null || true)"
+[ "$DEV_CALLS" = "15" ]; check "c7-38-dev-stub-calls-15-halt-at-5-not-8 (calls=$DEV_CALLS)" $?
+QA_CALLS="$(grep -c -- '--agent qa-agent' "$GATE4_CAPTURE" 2>/dev/null || true)"
+[ "$QA_CALLS" = "2" ]; check "c7-38-qa-still-dispatched-turn-plus-dispatch (calls=$QA_CALLS)" $?
+[ -f "$INTERV" ]; check "c7-38-intervention-file-created" $?
+grep -q 'EMERGENCY_DEADLOCK' "$INTERV"; check "c7-38-intervention-entry-gate4-emergency-deadlock" $?
+grep -qF '**Agent:** dev-agent' "$INTERV"; check "c7-38-intervention-entry-names-agent" $?
+grep -qF '**Task:** TASK-GATE4-1' "$INTERV"; check "c7-38-intervention-entry-names-task" $?
+grep -q 'failures=5' "$INTERV"; check "c7-38-intervention-entry-failure-count-5" $?
+grep -qF 'Subsystem paused, ceremony continued' "$INTERV"
+check "c7-38-intervention-entry-subsystem-paused-ceremony-continued" $?
+grep -qF 'simulated provider failure for dev-agent' "$INTERV"
+check "c7-38-intervention-entry-carries-sanitized-err-excerpt" $?
+grep -q 'gho_' "$INTERV"; [ $? -ne 0 ]
+check "c7-38-intervention-entry-has-no-token-material" $?
+GATE4_ENTRIES="$(grep -c '^<!-- gate4_halt ' "$INTERV" 2>/dev/null || true)"
+[ "$GATE4_ENTRIES" = "1" ]; check "c7-38-exactly-one-intervention-entry-after-multiple-halted-turns (entries=$GATE4_ENTRIES)" $?
+grep -q 'Ceremony Digest' "$PROJ/.agile_system/agent_workspaces/qa_agent/context.md"
+check "c7-38-qa-RAM-digest-appended-other-agents-continue" $?
+grep -q 'Ceremony Digest' "$PROJ/.agile_system/agent_workspaces/dev_agent/context.md"; [ $? -ne 0 ]
+check "c7-38-halted-agent-no-RAM-digest" $?
+"$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" "$PROJ" end micro_sync >/dev/null 2>&1
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-38-ceremony-reaches-IDLE-after-gate4-halt" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
