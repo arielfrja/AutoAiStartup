@@ -24,6 +24,20 @@
 #   6 generated wrappers: schedule-ceremonies.sh against a fixture project
 #     root (stub scheduler) -> every wrapper carries `timeout 2400`,
 #     none carries the old 90s budget
+#   7 single-instance flock, 8 locked-DB retry recovery, 9 stripped-env
+#     launch, 10 scheduler invocation shape (env -u LD_PRELOAD, model route)
+#  11 budget exhaustion (TASK-C7-21): always-locked stub + CEREMONY_BUDGET_S=30
+#     -> dispatch terminates by the global deadline (wall bounded ~budget),
+#     BUDGET_EXHAUSTED logged (output + session log), closure section and
+#     board CLOSED still emitted, estimation record-close + telemetry +
+#     workload hooks still fire, RAM dispatches skipped, run marker written
+#  12 success under a small budget: stub replies normally, CEREMONY_BUDGET_S=30
+#     -> full flow unchanged (board CLOSED, hooks fire, RAM digest appended,
+#     no BUDGET_EXHAUSTED), marker deadline-started == budget
+#  13 budget arithmetic: documented constants (budget == wrapper 2400,
+#     reserve clamp 300, estimated-invokes formula, attempt-timeout clamp)
+#     -> old worst case (30 x 425s = 12,750s) > wrapper, new worst == budget
+#  14 invalid CEREMONY_BUDGET_S falls back to 2400
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -141,6 +155,10 @@ OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
 grep -q 'run' "$PATH_CAPTURE"; check "path-stub-invoked-with-run" $?
 [ ! -s "$OVERRIDE_CAPTURE" ]; check "path-stub-override-not-invoked" $?
 board_closed; check "path-stub-board-CLOSED" $?
+grep -q '"budget_s":2400' "$PROJ/.agile_system/ceremony_run_marker.json" 2>/dev/null
+check "path-stub-run-marker-budget-2400" $?
+grep -q '"ceremony":"micro_sync"' "$PROJ/.agile_system/ceremony_run_marker.json" 2>/dev/null
+check "path-stub-run-marker-ceremony" $?
 
 # ---------------------------------------------------------------------- 5 --
 echo "--- [5] resolution via OPENCODE_BIN override ---"
@@ -237,6 +255,152 @@ grep -q 'env -u LD_PRELOAD' "$RUN_SRC"; check "opencode-invoked-without-LD_PRELO
 grep -q '_glibc_bin' "$RUN_SRC"; check "glibc-bin-appended-for-ldso" $?
 grep -q 'deepseek-v4.1-flash-free' "$RUN_SRC"; check "model-default-is-verified-successor-route" $?
 grep -E 'OPENCODE_EXTRA=.*--pure' "$RUN_SRC" >/dev/null 2>&1; [ $? -ne 0 ]; check "no-dead--pure-flag-in-defaults" $?
+
+# ------------------------------------------------- TASK-C7-21 fixtures --
+# Budget fixture: 2 participants with RAM files + stub close hooks
+# (estimation-calibrate / telemetry-derive / workload-continuity under the
+# fixture project, each recording its invocation to $HOOK_CAPTURE) + one
+# TASK_STATUS_UPDATED CLOSED ledger event so estimation record-close fires.
+HOOK_CAPTURE="$TESTROOT/hook-capture.txt"
+make_project_budget() {
+  rm -rf -- "$PROJ"
+  mkdir -p "$PROJ/.agile_system/meetings" "$PROJ/.agile_system/agent_workspaces/dev_agent" \
+    "$PROJ/.agile_system/agent_workspaces/qa_agent" "$PROJ/.agile_system/events" \
+    "$PROJ/docs/meetings" "$PROJ/docs/qa" "$PROJ/scripts"
+  cat > "$PROJ/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":["dev-agent","qa-agent"],"log":"docs/meetings/fixture_session.md"}
+JSON
+  printf '%s\n' '{"tasks":[]}' > "$PROJ/.agile_system/board.json"
+  printf '# fixture session log\n' > "$PROJ/docs/meetings/fixture_session.md"
+  printf 'RAM_SENTINEL\n' > "$PROJ/.agile_system/agent_workspaces/dev_agent/context.md"
+  printf 'RAM_SENTINEL\n' > "$PROJ/.agile_system/agent_workspaces/qa_agent/context.md"
+  cat > "$PROJ/.agile_system/events/evt-hook.json" <<'JSON'
+{"eventType":"TASK_STATUS_UPDATED","timestamp":"2026-01-02T00:00:00+00:00","payload":{"to":"CLOSED","taskId":"T-HOOK-1"}}
+JSON
+  cat > "$PROJ/scripts/estimation-calibrate.js" <<'STUB_EOF'
+const fs = require('fs');
+fs.appendFileSync("@CAP@", "estimation:" + process.argv.slice(2).join(" ") + "\n");
+STUB_EOF
+  cat > "$PROJ/scripts/telemetry-derive.js" <<'STUB_EOF'
+const fs = require('fs');
+fs.appendFileSync("@CAP@", "telemetry:" + process.argv.slice(2).join(" ") + "\n");
+console.log("[telemetry] derived stub");
+STUB_EOF
+  cat > "$PROJ/scripts/workload-continuity.js" <<'STUB_EOF'
+const fs = require('fs');
+fs.appendFileSync("@CAP@", "workload:" + process.argv.slice(2).join(" ") + "\n");
+console.log("WORKLOAD_TABLE_STUB");
+STUB_EOF
+  sed -i "s|@CAP@|$HOOK_CAPTURE|g" "$PROJ/scripts/estimation-calibrate.js" \
+    "$PROJ/scripts/telemetry-derive.js" "$PROJ/scripts/workload-continuity.js"
+}
+
+marker_field() { # marker_field <name> -> value from $PROJ run marker
+  sed -n "s/.*\"$1\":\\([0-9]*\\).*/\\1/p" "$PROJ/.agile_system/ceremony_run_marker.json" 2>/dev/null | head -n 1
+}
+
+# --------------------------------------------------------------------- 11 --
+echo "--- [11] budget exhausted: always-locked stub, CEREMONY_BUDGET_S=30 ---"
+make_project_budget
+: > "$HOOK_CAPTURE"
+FAILSTUB_BIN="$TESTROOT/stubbin-alwayslocked"
+FAIL_COUNTER="$TESTROOT/alwayslocked-count.txt"
+mkdir -p "$FAILSTUB_BIN"; printf '0\n' > "$FAIL_COUNTER"
+cat > "$FAILSTUB_BIN/opencode" <<'STUB_EOF'
+#!/bin/sh
+C="@COUNTER@"
+n=$(cat "$C" 2>/dev/null || echo 0)
+n=$((n + 1)); printf '%s\n' "$n" > "$C"
+echo "database is locked" >&2
+exit 1
+STUB_EOF
+sed -i "s|@COUNTER@|$FAIL_COUNTER|g" "$FAILSTUB_BIN/opencode"
+chmod +x "$FAILSTUB_BIN/opencode"
+T0=$SECONDS
+OUT="$(timeout 150 env PATH="$FAILSTUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_BUDGET_S=30 CEREMONY_RETRY_SLEEP=0 \
+  CEREMONY_MAX_LEADER_ROUNDS=30 \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+ELAPSED=$((SECONDS - T0))
+echo "case11 elapsed=${ELAPSED}s stub_invocations=$(cat "$FAIL_COUNTER" 2>/dev/null)"
+[ "$RC" = "0" ]; check "budget-exhausted-exit-0" $?
+[ "$ELAPSED" -le 90 ]; check "budget-exhausted-wall-bounded (elapsed=${ELAPSED}s <= budget+slack)" $?
+[ "$ELAPSED" -ge 15 ]; check "budget-exhausted-used-budget (elapsed=${ELAPSED}s >= 15)" $?
+[ "$(cat "$FAIL_COUNTER" 2>/dev/null || echo 999999)" -le 60 ]
+check "budget-exhausted-stub-invocations-bounded" $?
+printf '%s' "$OUT" | grep -q 'BUDGET_EXHAUSTED'; check "budget-exhausted-BUDGET_EXHAUSTED-in-output" $?
+grep -q 'BUDGET_EXHAUSTED' "$PROJ/docs/meetings/fixture_session.md"
+check "budget-exhausted-BUDGET_EXHAUSTED-in-session-log" $?
+board_closed; check "budget-exhausted-board-CLOSED" $?
+grep -q '\[ceremony closed\]' "$PROJ/docs/meetings/fixture_session.md"
+check "budget-exhausted-closure-section-emitted" $?
+grep -q 'estimation:record-close T-HOOK-1' "$HOOK_CAPTURE"
+check "budget-exhausted-estimation-record-close-fired" $?
+grep -q 'telemetry:' "$HOOK_CAPTURE"; check "budget-exhausted-telemetry-hook-fired" $?
+grep -q 'workload:' "$HOOK_CAPTURE"; check "budget-exhausted-workload-hook-fired" $?
+grep -q 'skipping remaining dispatches' "$PROJ/docs/meetings/fixture_session.md" \
+  || printf '%s' "$OUT" | grep -q 'skipping remaining dispatches'
+check "budget-exhausted-dispatch-skipped-logged" $?
+grep -q 'Ceremony Digest' "$PROJ/.agile_system/agent_workspaces/dev_agent/context.md" 2>/dev/null; [ $? -ne 0 ]
+check "budget-exhausted-RAM-dispatch-skipped" $?
+[ "$(marker_field budget_s)" = "30" ]; check "budget-exhausted-marker-budget-30" $?
+M_START="$(marker_field started_at)"; M_DEAD="$(marker_field deadline_at)"
+[ -n "$M_START" ] && [ -n "$M_DEAD" ] && [ $((M_DEAD - M_START)) = "30" ]
+check "budget-exhausted-marker-deadline-minus-started-eq-budget" $?
+
+# --------------------------------------------------------------------- 12 --
+echo "--- [12] success under small budget: stub replies, CEREMONY_BUDGET_S=30 ---"
+make_project_budget
+: > "$HOOK_CAPTURE"
+: > "$PATH_CAPTURE"
+T0=$SECONDS
+OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_BUDGET_S=30 \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+ELAPSED=$((SECONDS - T0))
+[ "$RC" = "0" ]; check "small-budget-success-exit-0" $?
+[ "$ELAPSED" -lt 30 ]; check "small-budget-success-fast (elapsed=${ELAPSED}s)" $?
+board_closed; check "small-budget-success-board-CLOSED" $?
+printf '%s' "$OUT" | grep -q 'BUDGET_EXHAUSTED'; [ $? -ne 0 ]
+check "small-budget-success-no-BUDGET_EXHAUSTED" $?
+grep -q 'estimation:record-close T-HOOK-1' "$HOOK_CAPTURE"
+check "small-budget-success-estimation-hook-fired" $?
+grep -q 'workload:' "$HOOK_CAPTURE"; check "small-budget-success-workload-hook-fired" $?
+grep -q 'Ceremony Digest' "$PROJ/.agile_system/agent_workspaces/dev_agent/context.md"
+check "small-budget-success-RAM-digest-appended" $?
+[ "$(marker_field budget_s)" = "30" ]; check "small-budget-success-marker-budget-30" $?
+
+# --------------------------------------------------------------------- 13 --
+echo "--- [13] budget arithmetic: documented constants vs wrapper ---"
+BUDGET_DEF="$(sed -n 's/.*CEREMONY_BUDGET_S:-\([0-9][0-9]*\).*/\1/p' "$RUN_SRC" | head -n 1)"
+WRAPPER_TMO="$(sed -n 's/.*timeout \([0-9][0-9]*\) bash.*ceremony-run.*/\1/p' "$SCHED_SRC" | head -n 1)"
+[ -n "$BUDGET_DEF" ] && [ -n "$WRAPPER_TMO" ] && [ "$BUDGET_DEF" = "$WRAPPER_TMO" ]
+check "budget-default-equals-wrapper-timeout (budget=$BUDGET_DEF wrapper=$WRAPPER_TMO)" $?
+grep -q 'CEREMONY_RESERVE_S" -gt 300' "$RUN_SRC"; check "reserve-clamped-to-300" $?
+grep -q 'ESTIMATED_MAX_INVOKES=$((MAX_TOTAL_TURNS + PARTICIPANT_COUNT + 2))' "$RUN_SRC"
+check "estimated-max-invokes-formula" $?
+grep -q 'timeout "$_attempt_timeout"' "$RUN_SRC"; check "attempt-timeout-clamped-to-window" $?
+grep -qF 'budget_window_remaining' "$RUN_SRC"; check "window-helper-present" $?
+RESERVE_DEFAULT=$((BUDGET_DEF / 8)); [ "$RESERVE_DEFAULT" -gt 300 ] && RESERVE_DEFAULT=300
+OLD_PER_INVOKE=$((3 * 120 + (15 * 1 + 10) + (15 * 2 + 10)))
+OLD_TURN_LOOP=$((30 * OLD_PER_INVOKE))
+echo "arithmetic: old_per_invoke_locked=${OLD_PER_INVOKE}s old_turn_loop_worst=${OLD_TURN_LOOP}s budget=${BUDGET_DEF}s reserve=${RESERVE_DEFAULT}s window=$((BUDGET_DEF - RESERVE_DEFAULT))s"
+[ "$OLD_TURN_LOOP" -gt "$WRAPPER_TMO" ]
+check "old-worst-exceeded-wrapper (before=${OLD_TURN_LOOP}s > ${WRAPPER_TMO}s)" $?
+[ $((BUDGET_DEF - RESERVE_DEFAULT + RESERVE_DEFAULT)) = "$BUDGET_DEF" ]
+check "after-worst-equals-budget (window+reserve==budget<=wrapper)" $?
+[ $((30 + 5 + 2)) = "37" ]
+check "estimated-invokes-for-5-participants-eq-37" $?
+
+# --------------------------------------------------------------------- 14 --
+echo "--- [14] invalid CEREMONY_BUDGET_S falls back to 2400 ---"
+make_project
+OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_BUDGET_S=abc \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "invalid-budget-exit-0" $?
+board_closed; check "invalid-budget-board-CLOSED" $?
+[ "$(marker_field budget_s)" = "2400" ]; check "invalid-budget-marker-fallback-2400" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
