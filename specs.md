@@ -751,6 +751,7 @@ To deploy this multi-agent startup enterprise within tool runners like OpenCode,
 3. **Quota Monitor Hook:** Connect API usage tracking to execute the Safe Snapshot protocol automatically upon hitting the 95% quota threshold.
 4. **State Machine Loop:** Execute an interval loop for hourly Micro-Syncs and advance tasks through `workflows.json` as subagent skills signal stage completion in `.agile_system/board.json`.
 5. **Close Recording (calibration):** On every task transition to `CLOSED`, run `node scripts/estimation-calibrate.js record-close <task-id>` (best-effort/warn-only, mirroring the audit-event precedent): it derives `actual_h` wall-clock from the `TASK_STATUS_UPDATED` event ledger (or an explicit hours argument), stamps the board, and recomputes `.agile_system/estimation_calibration.json`. Idempotent — already-recorded tasks are no-ops; never backfilled (CEO Q1/Q2).
+6. **Cadence participants (TASK-C7-28):** ceremony participants are derived per firing as `(active_agents ∩ cadence roster) ∪ (roster roles outside `active_agents` holding a READY/ACTIVE board task)` — READY/ACTIVE mirror `workload-continuity.js` (`SPRINT_BACKLOG_REFINEMENT` / `IN_PROGRESS|DEV_EXECUTION`); empty `active_agents` = full roster, empty intersection = no participants (never the full roster resurrected). Dormant on-demand roles (e.g. cmo/cs/ux in a core-11 instance) join only while they hold such a task. Implementation: `scripts/lib/ceremony-participants.sh`; reconciliation record: `docs/qa/cadence_reconcile_2026-12-12.md`.
 
 ## 10. Customer Feedback Intake
 

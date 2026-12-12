@@ -1,5 +1,6 @@
 {
   "active_agents": [],
+  "cadence_participants_rule": "participants = (active_agents ∩ cadence roster) plus roster roles outside active_agents holding a READY/ACTIVE board task (READY=SPRINT_BACKLOG_REFINEMENT; ACTIVE=IN_PROGRESS|DEV_EXECUTION, per workload-continuity.js state groups); empty active_agents = full cadence roster; empty intersection = no participants. Derivation: scripts/lib/ceremony-participants.sh (TASK-C7-28, docs/qa/cadence_reconcile_2026-12-12.md).",
   "cadence": {
     "micro_sync": {
       "every_hours": 1,
