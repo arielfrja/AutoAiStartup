@@ -207,5 +207,27 @@ printf '%s' "$OUT" | grep -q "release: fixture-owner/fixture-repo @ v0.1.0 (up t
 AUTOAI_REPO_SET=1; AUTOAI_REPO_VALUE='fixture/repo'
 rm -f "$RELEASE_TAG_FILE"
 
+# ------------------------------------------------- (g) scripts/lib propagation (TASK-C7-40)
+echo "--- [g] scripts/lib/event-ledger.js propagation (TASK-C7-40) ---"
+INST="$TESTROOT/inst-g"; UPSTREAM="$TESTROOT/up-lib"
+make_instance "$INST"
+mkdir -p "$UPSTREAM/scripts/lib" "$UPSTREAM/agents" "$UPSTREAM/templates"
+printf 'ceremony v1\n' > "$UPSTREAM/scripts/ceremony.sh"
+printf 'event-ledger v2\n' > "$UPSTREAM/scripts/lib/event-ledger.js"
+printf 'evil lib\n' > "$UPSTREAM/scripts/lib/evil.js"
+printf 'ceo agent v1\n' > "$UPSTREAM/agents/ceo-agent.md"
+printf 'template board v1\n' > "$UPSTREAM/templates/board.json"
+printf '0.1.0\n' > "$UPSTREAM/VERSION"
+: >"$GH_LOG"
+OUT="$(run_cu "$INST" --check)"; RC=$?
+[ "$RC" = "0" ]; check "lib-check-exit-0" $?
+printf '%s' "$OUT" | grep -q "scripts/lib/event-ledger.js"; check "lib-check-reports-missing-lib-file" $?
+[ ! -e "$INST/scripts/lib/event-ledger.js" ]; check "lib-check-writes-nothing" $?
+OUT="$(run_cu "$INST" --apply)"; RC=$?
+[ "$RC" = "0" ]; check "lib-apply-exit-0" $?
+grep -q "event-ledger v2" "$INST/scripts/lib/event-ledger.js" 2>/dev/null; check "lib-event-ledger-installed-via-whitelist" $?
+[ ! -e "$INST/scripts/lib/evil.js" ]; check "lib-nonwhitelist-file-absent" $?
+grep -q '"TASK-X"' "$INST/.agile_system/board.json"; check "lib-apply-state-board-untouched" $?
+
 echo "=== check-updates-pr-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

@@ -14,7 +14,7 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills } =
+const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills, _ledgerLib } =
   require('../github-project-sync.js');
 const { execFileSync: execSync } = require('child_process');
 
@@ -171,6 +171,64 @@ console.log('[9] TASK_STATUS_UPDATED preservation (event-store format, ledger id
       [{ taskId: 'T-1', status: 'CLOSED' }, { taskId: 'T-2', status: 'CLOSED' }, { taskId: 'UNKNOWN', status: 'CLOSED' }]);
     ok('pull plan: only true changes, unknown ids ignored', changes.length === 1 && changes[0].taskId === 'T-1' && changes[0].from === 'IN_DEVELOPMENT');
     ok('parseAutoaiId exact-line only', parseAutoaiId('autoai_id: T-9\nx') === 'T-9' && parseAutoaiId('see autoai_id: T-9') === null);
+    // --- TASK-C7-40: shared ledger (scripts/lib/event-ledger.js) contract ---
+    ok('[C7-40] sync delegates to shared ledger module in canonical layout', !!_ledgerLib && typeof _ledgerLib.appendTaskStatusEventSync === 'function');
+    const evtFiles = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+    const newest = evtFiles[evtFiles.length - 1];
+    ok('[C7-40] emitted filename matches UUID8 contract', /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-TASK_STATUS_UPDATED-[0-9a-f]{8}\.json$/.test(newest));
+    const newestBody = JSON.parse(fs.readFileSync(path.join(dir, newest), 'utf8'));
+    ok('[C7-40] filename id8 == body eventId prefix; agentId fixed; body keys exact',
+      newest.endsWith(`-${newestBody.eventId.slice(0, 8)}.json`) && newestBody.agentId === 'github-project-sync' &&
+      Object.keys(newestBody).join(',') === 'eventId,eventType,timestamp,agentId,payload');
+    // Corrupt + non-json siblings never break the ledger or idempotency.
+    fs.writeFileSync(path.join(dir, 'corrupt.json'), '{broken');
+    fs.writeFileSync(path.join(dir, 'note.txt'), 'x');
+    const ledger3 = loadStatusLedger(tmp);
+    const countBefore = fs.readdirSync(dir).filter(f => f.includes('TASK_STATUS_UPDATED')).length;
+    ok('[C7-40] corrupt sibling skipped; same transition re-emitted = 0 new events',
+      ledger3['T-1'] === 'CLOSED' && emitStatusEvent(tmp, 'T-1', null, 'CLOSED', ledger3) === false &&
+      fs.readdirSync(dir).filter(f => f.includes('TASK_STATUS_UPDATED')).length === countBefore);
+    // Legacy hand-written old-format event (pre-C7-40 writer) suppresses duplicates.
+    fs.writeFileSync(path.join(dir, '2020-01-01T00-00-00-000Z-TASK_STATUS_UPDATED-abcdef01.json'),
+      JSON.stringify({ eventId: 'abcdef01-1234-4abc-8def-0123456789ab', eventType: 'TASK_STATUS_UPDATED', timestamp: '2020-01-01T00:00:00.000Z', agentId: 'github-project-sync', payload: { taskId: 'LEGACY-9', from: null, to: 'CLOSED' } }, null, 2));
+    const ledgerLegacy = loadStatusLedger(tmp);
+    ok('[C7-40] legacy-format event reconstructs ledger + suppresses duplicate',
+      ledgerLegacy['LEGACY-9'] === 'CLOSED' && emitStatusEvent(tmp, 'LEGACY-9', null, 'CLOSED', ledgerLegacy) === false);
+    // Standalone single-file copy (no scripts/lib sibling): fallback shim must
+    // write the identical contract and interop with the shared module.
+    {
+      const solo = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-solo-'));
+      try {
+        fs.mkdirSync(path.join(solo, 'scripts'), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, 'scripts', 'github-project-sync.js'), path.join(solo, 'scripts', 'github-project-sync.js'));
+        const base = path.join(solo, 'project');
+        const driver = path.join(solo, 'driver.js');
+        fs.writeFileSync(driver, [
+          `const m = require(${JSON.stringify(path.join(solo, 'scripts', 'github-project-sync.js'))});`,
+          `const base = ${JSON.stringify(base)};`,
+          `const led = m.loadStatusLedger(base);`,
+          `console.log('lib=' + (!!m._ledgerLib));`,
+          `console.log('emit=' + m.emitStatusEvent(base, 'FB-1', null, 'IN_DEVELOPMENT', led));`,
+          `const led2 = m.loadStatusLedger(base);`,
+          `console.log('dup=' + m.emitStatusEvent(base, 'FB-1', null, 'IN_DEVELOPMENT', led2));`,
+          ''
+        ].join('\n'));
+        const out = execSync('node', [driver], { encoding: 'utf8' });
+        ok('[C7-40] standalone copy engages fallback (no _ledgerLib)', out.includes('lib=false'));
+        ok('[C7-40] standalone fallback emits once, duplicate suppressed after reload', out.includes('emit=true') && out.includes('dup=false'));
+        const soloDir = path.join(base, '.agile_system', 'events');
+        const soloFiles = fs.readdirSync(soloDir);
+        const soloBody = JSON.parse(fs.readFileSync(path.join(soloDir, soloFiles[0]), 'utf8'));
+        ok('[C7-40] fallback-written file matches UUID8 contract + sync agentId',
+          /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-TASK_STATUS_UPDATED-[0-9a-f]{8}\.json$/.test(soloFiles[0]) &&
+          soloFiles[0].endsWith(`-${soloBody.eventId.slice(0, 8)}.json`) && soloBody.agentId === 'github-project-sync');
+        const sharedLedger = _ledgerLib.loadStatusLedger(base);
+        ok('[C7-40] shared module reads fallback-written ledger (interop)',
+          sharedLedger['FB-1'] === 'IN_DEVELOPMENT' &&
+          _ledgerLib.appendTaskStatusEventSync(base, 'FB-1', 'IN_DEVELOPMENT', 'CLOSED') &&
+          loadStatusLedger(base)['FB-1'] === 'CLOSED');
+      } finally { fs.rmSync(solo, { recursive: true, force: true }); }
+    }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 

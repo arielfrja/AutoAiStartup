@@ -168,5 +168,50 @@ console.log('[8] ceremony hook seam: closed-in-ceremony ids, warn-only, exec_rev
   } finally { fs.rmSync(proj, { recursive: true, force: true }); }
 }
 
+console.log('[9] shared ledger reader (TASK-C7-40): old-format fixtures + standalone fallback CLI');
+{
+  const ledger = require('../../scripts/lib/event-ledger.js');
+  const cliMod = require('../estimation-calibrate.js');
+  const tmp = fs.mkdtempSync(path.join(ROOT, '.agile_system', '.cal-ledger-'));
+  try {
+    const eventsDir = path.join(tmp, 'events');
+    fs.mkdirSync(eventsDir, { recursive: true });
+    // Hand-written legacy-format files (pre-C7-40 writers): UUID8 names emitted
+    // by the old async event-store / sync adapter shapes, plus junk siblings.
+    const legacy = (name, eventId, ts, to) => fs.writeFileSync(path.join(eventsDir, name),
+      JSON.stringify({ eventId, eventType: 'TASK_STATUS_UPDATED', timestamp: ts, agentId: 'github-project-sync', payload: { taskId: 'OLD-1', from: null, to } }, null, 2));
+    legacy('2026-01-01T10-00-00-000Z-TASK_STATUS_UPDATED-aaaa0001.json', 'aaaa0001-1111-4111-8111-111111111111', '2026-01-01T10:00:00.000Z', 'DEV_EXECUTION');
+    legacy('2026-01-01T13-30-00-000Z-TASK_STATUS_UPDATED-bbbb0002.json', 'bbbb0002-2222-4222-8222-222222222222', '2026-01-01T13:30:00.000Z', 'CLOSED');
+    fs.writeFileSync(path.join(eventsDir, 'corrupt.json'), '{broken');
+    fs.writeFileSync(path.join(eventsDir, 'note.txt'), 'not an event');
+    const evs = ledger.loadEvents(eventsDir);
+    ok('[C7-40] shared loadEvents reads legacy files, skips corrupt/non-json', evs.length === 2 && evs[0].eventId.startsWith('aaaa0001'));
+    ok('[C7-40] deriveActualFromEvents over shared-loaded legacy ledger = 3.5h', eng.deriveActualFromEvents('OLD-1', evs) === 3.5);
+    ok('[C7-40] estimation CLI delegates to the same shared module instance', cliMod._ledgerLib === ledger);
+    ok('[C7-40] estimation CLI loadEvents == shared loadEvents', JSON.stringify(cliMod.loadEvents(eventsDir)) === JSON.stringify(evs));
+
+    // Standalone CLI copy: scripts/estimation-calibrate.js + src/engine only
+    // (no scripts/lib) -> fallback reader must still derive from the ledger.
+    const proj = path.join(tmp, 'solo');
+    fs.mkdirSync(path.join(proj, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(proj, 'src', 'engine'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'estimation-calibrate.js'), path.join(proj, 'scripts', 'estimation-calibrate.js'));
+    fs.copyFileSync(path.join(ROOT, 'src', 'engine', 'estimation-calibration.js'), path.join(proj, 'src', 'engine', 'estimation-calibration.js'));
+    const soloEvents = path.join(proj, 'events');
+    fs.mkdirSync(soloEvents, { recursive: true });
+    for (const f of fs.readdirSync(eventsDir)) fs.copyFileSync(path.join(eventsDir, f), path.join(soloEvents, f));
+    const boardPath = path.join(proj, 'board.json');
+    const storePath = path.join(proj, 'estimation_calibration.json');
+    fs.writeFileSync(boardPath, JSON.stringify({ tasks: [
+      { id: 'OLD-1', type: 'task', assignee: 'dev-agent', state: 'CLOSED', estimate_h: 2, actual_h: null }
+    ] }, null, 1));
+    const out = execFileSync('node', [path.join(proj, 'scripts', 'estimation-calibrate.js'),
+      'record-close', 'OLD-1', '--board', boardPath, '--store', storePath, '--events-dir', soloEvents], { encoding: 'utf8' });
+    const soloBoard = JSON.parse(fs.readFileSync(boardPath, 'utf8'));
+    ok('[C7-40] standalone fallback reader derives actual_h=3.5 from legacy ledger',
+      out.includes('actual_h=3.5') && soloBoard.tasks[0].actual_h === 3.5);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
 console.log(`\nRESULT: PASS=${pass} FAIL=0`);
 console.log('VERIFIED_PASS');
