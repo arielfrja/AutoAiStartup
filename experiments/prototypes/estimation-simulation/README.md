@@ -16,6 +16,19 @@ Full report: `docs/research/feasibility_reports/estimation-simulation-2026-12-12
 
 ## Run
 
+Canonical (TASK-C7-12): run through the experiments runner
+(`scripts/experiments-run.sh` → `scripts/lib/sandbox_exec.sh`, P0-03) —
+timeout-bounded, scrubbed env, confined work dir; see
+`experiments/README.md` for the fallback/container caveats:
+
+```bash
+bash scripts/experiments-run.sh --timeout 120 experiments/prototypes/estimation-simulation/simulate.js
+bash scripts/experiments-run.sh --timeout 120 experiments/prototypes/estimation-simulation/simulate.js -- --self-test
+bash scripts/experiments-run.sh --timeout 120 experiments/prototypes/estimation-simulation/simulate.js -- --board .agile_system/board.json
+```
+
+Direct invocation (unconfined, unsupported — kept for reference):
+
 ```bash
 node experiments/prototypes/estimation-simulation/simulate.js
 node experiments/prototypes/estimation-simulation/simulate.js --self-test

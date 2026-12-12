@@ -653,7 +653,7 @@ To deploy this multi-agent startup enterprise within tool runners like OpenCode,
 
 ## Skill: Sandbox Experiment Runner
 - ID: run_sandbox_experiment
-- Executable: python3 experiments/prototypes/run_experiment.py
+- Executable: bash scripts/experiments-run.sh [--timeout SEC] <prototype-script> [-- <args...>] (canonical experiments runner → scripts/lib/sandbox_exec.sh, TASK-C7-12/P0-03; see experiments/README.md)
 - Target Agents: [research_scientist_agent]
 - Output Parsing: Extract latency, accuracy metrics, and RAM usage logs.
 
