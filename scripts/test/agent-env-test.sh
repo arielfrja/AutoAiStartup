@@ -40,10 +40,13 @@ trap cleanup_root EXIT
 export AUTOAI_AGENT_ENV_ROOT="$ENVROOT"
 export AUTOAI_AGENT_ENV_MIN_FREE_MB=100
 # Poisoned parent env — the child must NEVER see these (scrub asserts below).
-export AUTOAI_APP_KEY_FAKE=FAKESECRET123
-export FAKE_APP_TOKEN=toksecret999
-export GH_TOKEN=parentsecret999
-export GITHUB_TOKEN=parentsecret999
+# TASK-C7-32 (GitGuardian FP, issue #96): VALUES are low-entropy obvious
+# dummies (entropy < 4.0, no secret-like substrings); NAMES unchanged so
+# scrub semantics are identical.
+export AUTOAI_APP_KEY_FAKE=dummy-not-real-1
+export FAKE_APP_TOKEN=dummy-not-real-2
+export GH_TOKEN=dummy-not-real-3
+export GITHUB_TOKEN=dummy-not-real-4
 
 echo "=== agent-env-test ==="
 echo "launcher=$LAUNCHER"
@@ -143,7 +146,7 @@ grep -q "^AUTOAI_AGENT_ID=qa-agent$" "$B_DIR/home/env-print.txt"; check "B-env-p
 # scrub: poisoned parent secrets must appear NOWHERE in child printouts/logs/env.sh
 LEAK=0
 for f in "$A_DIR/home/env-print.txt" "$B_DIR/home/env-print.txt" "$A_DIR/env.sh" "$B_DIR/env.sh" "$A_DIR/logs/cmd.log" "$B_DIR/logs/cmd.log"; do
-  grep -q "FAKESECRET123\|parentsecret999\|toksecret999" "$f" && LEAK=1
+  grep -q "dummy-not-real-1\|dummy-not-real-2\|dummy-not-real-3\|dummy-not-real-4" "$f" && LEAK=1
 done
 [ "$LEAK" = "0" ]; check "parent-secrets-scrubbed-from-child-env-and-logs" $?
 grep -q "^GH_TOKEN=" "$A_DIR/home/env-print.txt"; [ $? -ne 0 ]; check "no-GH_TOKEN-in-child-env-print (--no-token)" $?
