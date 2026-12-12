@@ -38,6 +38,15 @@
 #     reserve clamp 300, estimated-invokes formula, attempt-timeout clamp)
 #     -> old worst case (30 x 425s = 12,750s) > wrapper, new worst == budget
 #  14 invalid CEREMONY_BUDGET_S falls back to 2400
+#  15 orchestrator close hook (TASK-C7-25): fixture project + stub
+#     merge-orchestrator.js recording argv/AUTOAI_ORCH_APPLY —
+#     (a) closed task, no-pr branch -> list then open --apply with env=1
+#         (direct hook call + full ceremony-run integration, board CLOSED)
+#     (b) no closed tasks -> global list only, no open
+#     (c) stub exit 1 -> hook rc=0 + WARN logged, no open follows the failure
+#     (d) budget-low marker (deadline past) -> open skipped, list still logged
+#     (e) absent marker -> list-only; ready WITH PR -> no open; dry-run -> no open
+#     (f) bash -n on ceremony-run.sh + lib/orchestrator-hook.sh
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -401,6 +410,155 @@ OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
 [ "$RC" = "0" ]; check "invalid-budget-exit-0" $?
 board_closed; check "invalid-budget-board-CLOSED" $?
 [ "$(marker_field budget_s)" = "2400" ]; check "invalid-budget-marker-fallback-2400" $?
+
+# ------------------------------------------------- TASK-C7-25 fixtures --
+# Orchestrator-hook fixture: stub merge-orchestrator.js recording argv +
+# AUTOAI_ORCH_APPLY to $ORCH_CAPTURE. Stub behaviour via env inherited by
+# the hook's node child: ORCH_STUB_STATUS=no-pr (default) | ready-pr,
+# ORCH_STUB_EXIT=1 forces exit 1 in every mode.
+ORCH_LIB="$REPO_ROOT/scripts/lib/orchestrator-hook.sh"
+ORCH_CAPTURE="$TESTROOT/orch-capture.txt"
+ORCH_LOGF="$TESTROOT/orch-hook.log"
+make_project_orch() { # $1=closed|none ; future-deadline run marker included
+  rm -rf -- "$PROJ"
+  mkdir -p "$PROJ/.agile_system/meetings" "$PROJ/.agile_system/events" \
+    "$PROJ/docs/meetings" "$PROJ/scripts"
+  cat > "$PROJ/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":[],"log":"docs/meetings/fixture_session.md"}
+JSON
+  printf '%s\n' '{"tasks":[]}' > "$PROJ/.agile_system/board.json"
+  printf '# fixture session log\n' > "$PROJ/docs/meetings/fixture_session.md"
+  if [ "$1" = "closed" ]; then
+    cat > "$PROJ/.agile_system/events/evt-orch.json" <<'JSON'
+{"eventType":"TASK_STATUS_UPDATED","timestamp":"2026-01-02T00:00:00+00:00","payload":{"to":"CLOSED","taskId":"T-ORCH-1"}}
+JSON
+  fi
+  cat > "$PROJ/scripts/merge-orchestrator.js" <<'STUB_EOF'
+const fs = require('fs');
+const cap = "@CAP@";
+const args = process.argv.slice(2);
+fs.appendFileSync(cap, "argv:" + args.join(" ") + " apply_env=" + (process.env.AUTOAI_ORCH_APPLY || "") + "\n");
+const mode = args[0] || "list";
+if (process.env.ORCH_STUB_EXIT === "1") {
+  console.log("[stub-orch] forced failure mode=" + mode);
+  process.exit(1);
+}
+const st = process.env.ORCH_STUB_STATUS || "no-pr";
+if (mode === "list") {
+  const ti = args.indexOf("--task");
+  const tid = ti >= 0 ? args[ti + 1] : "T-ORCH-1";
+  console.log("[list] repo=fixture base=main branches=1 (dry-run)");
+  console.log("agent/dev-agent/" + tid + " task=" + tid + " board=CLOSED ahead=1 pr=" + (st === "ready-pr" ? "#9 OPEN" : "(none)") + " ram=none status=" + (st === "ready-pr" ? "ready" : st));
+} else if (mode === "open") {
+  console.log("[open] agent/dev-agent/T-ORCH-1 pushed, PR: https://example.invalid/pr/9");
+}
+STUB_EOF
+  sed -i "s|@CAP@|$ORCH_CAPTURE|g" "$PROJ/scripts/merge-orchestrator.js"
+  local _now _dead
+  _now="$(date +%s)"; _dead=$((_now + 2400))
+  printf '{"started_at":%s,"budget_s":2400,"deadline_at":%s,"ceremony":"micro_sync","reserve_s":300,"tail_reserve_s":60}\n' \
+    "$((_now - 10))" "$_dead" > "$PROJ/.agile_system/ceremony_run_marker.json"
+}
+run_orch_hook() { # $1=logfile ; sets ORCH_RC (ORCH_STUB_*/OPENCODE_DRY_RUN inherited)
+  ( . "$ORCH_LIB"; orchestrator_close_hook micro_sync "$PROJ" "$1" )
+  ORCH_RC=$?
+}
+
+# --------------------------------------------------------------------- 15 --
+echo "--- [15] orchestrator close hook (TASK-C7-25) ---"
+"$BASH_BIN" -n "$ORCH_LIB"; check "orchestrator-hook-bash-n" $?
+"$BASH_BIN" -n "$RUN_SRC"; check "orchestrator-ceremony-run-bash-n" $?
+unset ORCH_STUB_EXIT ORCH_STUB_STATUS OPENCODE_DRY_RUN
+
+echo "--- [15a] closed task, no-pr branch -> list then open --apply (direct) ---"
+make_project_orch closed
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+run_orch_hook "$ORCH_LOGF"
+[ "$ORCH_RC" = "0" ]; check "orch-a-hook-rc0" $?
+grep -qF 'argv:list --task T-ORCH-1' "$ORCH_CAPTURE"; check "orch-a-list-per-closed-task" $?
+grep -Eq 'argv:open --apply --task T-ORCH-1 .*apply_env=1$' "$ORCH_CAPTURE"
+check "orch-a-open-apply-with-env-1" $?
+head -n 1 "$ORCH_CAPTURE" | grep -qF 'argv:list'; check "orch-a-list-before-open" $?
+grep -qF 'status=no-pr' "$ORCH_LOGF"; check "orch-a-list-output-logged" $?
+grep -qF '[open] agent/dev-agent/T-ORCH-1 pushed' "$ORCH_LOGF"; check "orch-a-open-output-logged" $?
+
+echo "--- [15a-int] same through a full ceremony-run (phase-3 wiring) ---"
+make_project_orch closed
+: > "$ORCH_CAPTURE"
+OUT="$(timeout 60 env -u OPENCODE_BIN -u ORCH_STUB_EXIT -u ORCH_STUB_STATUS \
+  PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "orch-a-integration-ceremony-exit-0" $?
+board_closed; check "orch-a-integration-board-CLOSED" $?
+grep -qF 'argv:list --task T-ORCH-1' "$ORCH_CAPTURE"; check "orch-a-integration-list-invoked" $?
+grep -Eq 'argv:open --apply --task T-ORCH-1 .*apply_env=1$' "$ORCH_CAPTURE"
+check "orch-a-integration-open-apply-env1" $?
+grep -qF 'status=no-pr' "$PROJ/docs/meetings/fixture_session.md"
+check "orch-a-integration-list-in-session-log" $?
+
+echo "--- [15b] no closed tasks -> global list only, no open ---"
+make_project_orch none
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+run_orch_hook "$ORCH_LOGF"
+[ "$ORCH_RC" = "0" ]; check "orch-b-hook-rc0" $?
+grep '^argv:list' "$ORCH_CAPTURE" | grep -qv -- '--task'
+check "orch-b-global-list-only" $?
+grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-b-no-open" $?
+grep -qF '[list] repo=fixture' "$ORCH_LOGF"; check "orch-b-list-output-logged" $?
+
+echo "--- [15c] orchestrator stub exit 1 -> hook rc=0 + WARN, no open ---"
+make_project_orch closed
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+export ORCH_STUB_EXIT=1
+run_orch_hook "$ORCH_LOGF"
+unset ORCH_STUB_EXIT
+[ "$ORCH_RC" = "0" ]; check "orch-c-hook-rc0-despite-stub-failure" $?
+grep -qF '[stub-orch] forced failure' "$ORCH_LOGF"; check "orch-c-stub-output-logged-verbatim" $?
+grep -qF '[orchestrator] WARN list failed for T-ORCH-1' "$ORCH_LOGF"
+check "orch-c-warn-logged" $?
+grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-c-no-open-after-list-failure" $?
+
+echo "--- [15d] budget-low marker (deadline past) -> open skipped, list logged ---"
+make_project_orch closed
+_NOW="$(date +%s)"
+printf '{"started_at":%s,"budget_s":2400,"deadline_at":%s,"ceremony":"micro_sync","reserve_s":300,"tail_reserve_s":60}\n' \
+  "$((_NOW - 1000))" "$((_NOW - 10))" > "$PROJ/.agile_system/ceremony_run_marker.json"
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+run_orch_hook "$ORCH_LOGF"
+[ "$ORCH_RC" = "0" ]; check "orch-d-hook-rc0" $?
+grep -qF 'argv:list --task T-ORCH-1' "$ORCH_CAPTURE"; check "orch-d-list-still-invoked" $?
+grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-d-open-skipped-budget-low" $?
+grep -qF 'budget guard: remaining=' "$ORCH_LOGF"; check "orch-d-budget-guard-logged" $?
+grep -qF 'status=no-pr' "$ORCH_LOGF"; check "orch-d-list-output-still-logged" $?
+
+echo "--- [15e] absent marker -> list-only; ready WITH PR -> no open; dry-run -> no open ---"
+make_project_orch closed
+rm -f "$PROJ/.agile_system/ceremony_run_marker.json"
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+run_orch_hook "$ORCH_LOGF"
+[ "$ORCH_RC" = "0" ]; check "orch-e-absent-marker-hook-rc0" $?
+grep -qF 'argv:list --task T-ORCH-1' "$ORCH_CAPTURE"; check "orch-e-absent-marker-list-invoked" $?
+grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-e-absent-marker-no-open" $?
+grep -qF 'ceremony_run_marker absent' "$ORCH_LOGF"; check "orch-e-absent-marker-logged" $?
+
+make_project_orch closed
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+export ORCH_STUB_STATUS=ready-pr
+run_orch_hook "$ORCH_LOGF"
+unset ORCH_STUB_STATUS
+[ "$ORCH_RC" = "0" ]; check "orch-e-ready-with-pr-hook-rc0" $?
+grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-e-ready-with-pr-no-open" $?
+grep -qF 'pr_present=1' "$ORCH_LOGF"; check "orch-e-ready-with-pr-parsed" $?
+
+make_project_orch closed
+: > "$ORCH_CAPTURE"; : > "$ORCH_LOGF"
+export OPENCODE_DRY_RUN=1
+run_orch_hook "$ORCH_LOGF"
+unset OPENCODE_DRY_RUN
+[ "$ORCH_RC" = "0" ]; check "orch-e-dry-run-hook-rc0" $?
+grep -q 'argv:open' "$ORCH_CAPTURE"; [ $? -ne 0 ]; check "orch-e-dry-run-no-open" $?
+grep -qF 'OPENCODE_DRY_RUN=1' "$ORCH_LOGF"; check "orch-e-dry-run-logged" $?
+unset ORCH_STUB_EXIT ORCH_STUB_STATUS OPENCODE_DRY_RUN
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
