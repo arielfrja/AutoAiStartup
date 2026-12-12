@@ -154,4 +154,44 @@ function getEscalationPath(agentRole, failureCount = 0) {
     return `${agentRole} (failures=${failureCount}) → ${resolved}`;
 }
 
-module.exports = { MODEL_TIERS, ROLE_TIER_MAP, resolveModelTier, getEscalationPath };
+/**
+ * Gate-4 halt decision (TASK-C7-38, CEO Cycle-10 subsystem-halt ruling;
+ * audit R-5 in docs/strategy/p1-p2-completeness-audit-2026-12-12.md).
+ *
+ * Pure function, no I/O and no logging: the caller (ceremony-run.sh
+ * invoke_agent retry loop) acts on the decision — at halt it stops
+ * retrying that invocation (subsystem halt), appends a Gate-4 entry to
+ * docs/strategy/user_intervention_needed.md, and the ceremony continues
+ * with other agents. Halt iff consecutive failures reach
+ * MAX_RETRIES_BEFORE_HUMAN (5). The threshold is role-independent: it
+ * applies to known roles, unknown roles, and every baseline tier alike
+ * (the Gate-4 branch in resolveModelTier likewise fires regardless of
+ * role — it is checked before any role-specific tiering).
+ *
+ * Adding this decision does not change resolveModelTier behavior: the
+ * tier resolution (incl. the TASK-C7-35 monotonic max(baseline,
+ * threshold) rule and the Gate-4 console.warn) is byte-compatible for
+ * existing consumers/tests.
+ *
+ * @param {string} agentRole - Agent role ID (echoed back; not tiered here)
+ * @param {number} [failureCount=0] - Number of consecutive failures
+ * @returns {{halt: boolean, threshold: number, agentRole: *, failures: number}}
+ */
+function gate4Halt(agentRole, failureCount = 0) {
+    const failures = Number(failureCount) || 0;
+    return {
+        halt: failures >= MAX_RETRIES_BEFORE_HUMAN,
+        threshold: MAX_RETRIES_BEFORE_HUMAN,
+        agentRole: agentRole == null ? null : agentRole,
+        failures,
+    };
+}
+
+module.exports = {
+    MODEL_TIERS,
+    ROLE_TIER_MAP,
+    resolveModelTier,
+    getEscalationPath,
+    gate4Halt,
+    MAX_RETRIES_BEFORE_HUMAN,
+};

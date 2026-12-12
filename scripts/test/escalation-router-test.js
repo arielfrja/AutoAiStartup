@@ -15,12 +15,16 @@
  *  6. Escalation monotonicity (TASK-C7-35, C7-26 audit R-4): the result is
  *     max(baseline, threshold tier) — failures never downgrade a
  *     high-baseline role (pre-fix probe: ceo@2 -> tier-strong-model).
+ *  7. Gate-4 halt decision (TASK-C7-38, audit R-5): pure gate4Halt() —
+ *     halt iff failures>=5, role-independent (unknown role @5 halts),
+ *     threshold=5, no warning emitted by the pure decision; and
+ *     resolveModelTier behavior unchanged by the halt addition.
  *
  * Exit code 0 = pass, 1 = fail. Prints VERIFIED_PASS on success.
  */
 const fs = require('fs');
 const path = require('path');
-const { MODEL_TIERS, ROLE_TIER_MAP, resolveModelTier } = require('../../src/engine/escalation-router.js');
+const { MODEL_TIERS, ROLE_TIER_MAP, resolveModelTier, gate4Halt } = require('../../src/engine/escalation-router.js');
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -123,6 +127,45 @@ try {
     }
   }
   console.log('[6] Escalation monotonicity (TASK-C7-35): ceo@0,2,3,5 + security@2,3 stay VERY_STRONG; WEAK still escalates to STRONG@2; STRONG never drops below STRONG; all roles non-decreasing ✓');
+
+  // --- 7. Gate-4 halt decision (TASK-C7-38, audit R-5) ---
+  // Pure decision: halt iff failures>=5, role-independent, threshold 5.
+  assert(typeof gate4Halt === 'function', 'gate4Halt must be exported');
+  for (const role of ['ceo-agent', 'dev-agent', 'sm-agent']) {
+    const at4 = gate4Halt(role, 4);
+    assert(at4.halt === false && at4.threshold === 5,
+      `${role} @4 failures must NOT halt (threshold=5)`);
+    const at5 = gate4Halt(role, 5);
+    assert(at5.halt === true && at5.threshold === 5 && at5.failures === 5,
+      `${role} @5 failures must halt with threshold=5`);
+    assert(gate4Halt(role, 0).halt === false, `${role} @0 failures must not halt`);
+    assert(gate4Halt(role, 6).halt === true && gate4Halt(role, 7).halt === true,
+      `${role} @6/@7 failures must still halt`);
+  }
+  // Unknown role: threshold is role-independent (Gate-4 branch precedes
+  // any role lookup in resolveModelTier), so @5 halts, @4 does not.
+  assert(gate4Halt('unknown-role', 5).halt === true, 'unknown role @5 must halt (role-independent threshold)');
+  assert(gate4Halt('unknown-role', 4).halt === false, 'unknown role @4 must not halt');
+  assert(gate4Halt('unknown-role', 5).threshold === 5, 'unknown role halt threshold must be 5');
+  // Purity: the decision itself emits no console.warn (logging/halt side
+  // effects belong to the ceremony consumer, not the pure router).
+  const warnCountBefore = warnings.length;
+  gate4Halt('dev-agent', 5);
+  gate4Halt('ceo-agent', 9);
+  assert(warnings.length === warnCountBefore, 'gate4Halt must be pure — no console.warn side effect');
+  // resolveModelTier unchanged by the halt addition (byte-compatible
+  // behavior for existing consumers): same tiers at/around the gate.
+  assert(resolveModelTier('dev-agent', 5) === MODEL_TIERS.VERY_STRONG,
+    'dev-agent @5 tier must remain VERY_STRONG after gate4Halt addition');
+  assert(resolveModelTier('dev-agent', 4) === MODEL_TIERS.VERY_STRONG,
+    'dev-agent @4 tier must remain VERY_STRONG after gate4Halt addition');
+  assert(resolveModelTier('ceo-agent', 5) === MODEL_TIERS.VERY_STRONG,
+    'ceo-agent @5 tier must remain VERY_STRONG (monotone) after gate4Halt addition');
+  assert(resolveModelTier('sm-agent', 5) === MODEL_TIERS.VERY_STRONG,
+    'sm-agent @5 tier must remain VERY_STRONG after gate4Halt addition');
+  assert(resolveModelTier('unknown-role', 5) === MODEL_TIERS.VERY_STRONG,
+    'unknown-role @5 tier must remain VERY_STRONG after gate4Halt addition');
+  console.log('[7] Gate-4 halt decision (TASK-C7-38): halt@5 for ceo/dev/sm (threshold=5, @4/@0 false, @6/@7 true); unknown-role@5 true (role-independent); pure (no warn); resolveModelTier unchanged ✓');
 
   console.log('\nVERIFIED_PASS');
   process.exit(0);
