@@ -14,3 +14,4 @@ The Gauntlet loop is an **AgentOps-owned function invoked by the Delivery Orches
 - DEV_CRITIC_LOOP: Gauntlet function compares code vs the bar. PASS -> CODE_REVIEW. GAP -> back to DEV_EXECUTION with THE single biggest gap.
 - QA_CRITIC_LOOP: Gauntlet function compares E2E result vs acceptance criteria. PASS -> PRODUCT_ACCEPTANCE. GAP -> back to QA_AUTOMATION.
 - One gap per round. Never skip rounds. Loop until the bar wins (max 10 rounds per task; after 5 -> EMERGENCY_DEADLOCK human gate).
+- Every invocation is recorded by AgentOps in `docs/agentops/gauntlet_log.md` (one append-only row: loop-id, PASS/GAP verdict, rounds, findings).

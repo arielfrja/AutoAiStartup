@@ -8,10 +8,16 @@
  *  2. 2 consecutive failures -> escalate to STRONG.
  *  3. 4 consecutive failures -> escalate to VERY_STRONG.
  *  4. 5 consecutive failures -> Human Decision Gate 4 (Emergency Deadlock) warning.
+ *  5. CRITIC_LOOP routing (TASK-C7-19): the Gauntlet loop is an AgentOps-owned
+ *     function invoked by SM, not a seat — `*_CRITIC_LOOP` workflow states
+ *     route to `agentops-agent` (STRONG), no critic role is tiered, and
+ *     `workflows.json` recognizes both critic-loop states.
  *
  * Exit code 0 = pass, 1 = fail. Prints VERIFIED_PASS on success.
  */
-const { MODEL_TIERS, resolveModelTier } = require('../../src/engine/escalation-router.js');
+const fs = require('fs');
+const path = require('path');
+const { MODEL_TIERS, ROLE_TIER_MAP, resolveModelTier } = require('../../src/engine/escalation-router.js');
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -48,6 +54,35 @@ try {
     '5 consecutive failures must emit the Human Decision Gate 4 (Emergency Deadlock) warning'
   );
   console.log('[4] 5 consecutive failures -> Human Decision Gate 4 (Emergency Deadlock) ✓');
+
+  // --- 5. CRITIC_LOOP routing (TASK-C7-19) ---
+  // Router input is a role, not a workflow state: nothing drops a state.
+  // The Gauntlet function owner is agentops-agent; there is no critic seat.
+  assert(resolveModelTier('agentops-agent', 0) === MODEL_TIERS.STRONG,
+    'Gauntlet function owner (agentops-agent) must route at STRONG');
+  assert(!('critic-agent' in ROLE_TIER_MAP),
+    'there must be no tiered critic seat — Gauntlet is a function, not a role');
+  const wfCandidates = [
+    path.join(__dirname, '..', '..', 'templates', 'workflows.json'),
+    path.join(__dirname, '..', '..', '.agile_system', 'workflows.json'),
+  ];
+  const wfPath = wfCandidates.find((p) => fs.existsSync(p));
+  assert(wfPath, 'workflows.json not found in templates/ or .agile_system/');
+  const wf = JSON.parse(fs.readFileSync(wfPath, 'utf8'));
+  const devCritic = wf.states && wf.states.DEV_CRITIC_LOOP;
+  const qaCritic = wf.states && wf.states.QA_CRITIC_LOOP;
+  assert(devCritic && qaCritic, 'workflows.json must recognize DEV_CRITIC_LOOP and QA_CRITIC_LOOP states');
+  assert(devCritic.on_enter === 'agentops-agent', 'DEV_CRITIC_LOOP on_enter must be the Gauntlet function owner (agentops-agent)');
+  assert(qaCritic.on_enter === 'agentops-agent', 'QA_CRITIC_LOOP on_enter must be the Gauntlet function owner (agentops-agent)');
+  assert(devCritic.transitions.includes('CODE_REVIEW') && devCritic.transitions.includes('DEV_EXECUTION'),
+    'DEV_CRITIC_LOOP must transition PASS->CODE_REVIEW and GAP->DEV_EXECUTION');
+  assert(qaCritic.transitions.includes('PRODUCT_ACCEPTANCE') && qaCritic.transitions.includes('QA_AUTOMATION'),
+    'QA_CRITIC_LOOP must transition PASS->PRODUCT_ACCEPTANCE and GAP->QA_AUTOMATION');
+  assert(wf.states.DEV_EXECUTION.transitions.includes('DEV_CRITIC_LOOP'),
+    'DEV_EXECUTION must be able to enter DEV_CRITIC_LOOP');
+  assert(wf.states.QA_AUTOMATION.transitions.includes('QA_CRITIC_LOOP'),
+    'QA_AUTOMATION must be able to enter QA_CRITIC_LOOP');
+  console.log('[5] CRITIC_LOOP routing: agentops-agent function owner (STRONG, no critic seat); DEV/QA_CRITIC_LOOP recognized ✓');
 
   console.log('\nVERIFIED_PASS');
   process.exit(0);
