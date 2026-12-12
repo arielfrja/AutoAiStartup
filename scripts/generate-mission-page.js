@@ -5,7 +5,7 @@
  * Reads file-derived truth only (no server, no network):
  *   .agile_system/ceremony_state.json, telemetry.json, board.json (required),
  *   .agile_system/github-project.json (SSOT: repo + Project URL/title + agent_apps),
- *   optional .agile_system/system_snapshot.json (quota, only if present there),
+ *   quota from telemetry.current.quota block (TASK-C7-18 R1; null = unknown — stale snapshot never presented as current),
  *   docs/meetings session .md listing, .agile_system/agent_workspaces context.md
  *   listing, and the agents/ directory listing (roster is derived, never hardcoded).
  *
@@ -94,14 +94,40 @@ function buildProjectUrl(ssot) {
   return `https://github.com/${kind}/${encodeURIComponent(owner)}/projects/${number}`;
 }
 
+function parseSnapshotTime(v) {
+  // system_snapshot saved_at shape: 2026-08-04_1039 (local, minute precision)
+  if (typeof v !== 'string') return null;
+  const m = v.trim().match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})$/);
+  const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])) : new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 function resolveQuota(telemetry, snapshot) {
+  const cur = telemetry && telemetry.current && typeof telemetry.current === 'object'
+    ? telemetry.current : null;
+  const block = cur && cur.quota && typeof cur.quota === 'object' ? cur.quota : null;
+  if (block) {
+    // TASK-C7-18: derivation-owned quota block is authoritative.
+    // utilization null (stale_snapshot / unavailable / github-only) renders
+    // N/A — never fall through to the snapshot value.
+    if (block.source === 'github_api_rate_limit') return null;
+    return (typeof block.utilization === 'number' && Number.isFinite(block.utilization))
+      ? { value: block.utilization, source: block.source }
+      : null;
+  }
   const candidates = [
     [telemetry && telemetry.quota_utilization, 'telemetry.json'],
-    [telemetry && telemetry.current && telemetry.current.quota_utilization, 'telemetry.json'],
-    [snapshot && snapshot.quota_utilization, 'system_snapshot.json'],
+    [cur && cur.quota_utilization, 'telemetry.json'],
   ];
   for (const [value, source] of candidates) {
     if (typeof value === 'number' && Number.isFinite(value)) return { value, source };
+  }
+  // Legacy snapshot fallback: only a FRESH snapshot may pose as current
+  // (< 24h old). The 2026-08-04 snapshot therefore renders N/A (R1).
+  const savedAt = snapshot && parseSnapshotTime(snapshot.saved_at);
+  if (snapshot && typeof snapshot.quota_utilization === 'number' && Number.isFinite(snapshot.quota_utilization)
+      && savedAt && (Date.now() - savedAt.getTime()) <= 24 * 3600000) {
+    return { value: snapshot.quota_utilization, source: 'system_snapshot.json (fresh)' };
   }
   return null;
 }
