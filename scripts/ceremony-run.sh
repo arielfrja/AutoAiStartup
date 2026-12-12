@@ -463,6 +463,185 @@ else:
 PY
 }
 
+# ---- phase 0: DAG PRE-RUN GUARD (TASK-C7-37, audit R-3; CEO ruling: ADVISORY) ----
+# CEO Cycle-10 ruling (binding): the DAG guard is ADVISORY, never hard-fail.
+# Rationale: 24/7 unattended ceremonies must never halt wholesale on a
+# board-data error. Failure mode = loud [DAG_INVALID] log section +
+# structured marker (.agile_system/dag_dispatch_plan.json) + DAG_INVALID
+# audit event (event-store appendEvent) + skip ONLY tasks in/under the
+# invalid component (cycle members, dangling-dependent tasks, and their
+# transitive dependents) this ceremony; the ceremony proceeds for the rest.
+# Dangling depends_on (missing task id): that edge is unsatisfied, so the
+# dependent task is skipped this ceremony (not the whole board).
+# topologicalSort is consumed here (first production consumer): ready tasks
+# are ordered dependencies-first (stable board-order traversal) and the
+# order is injected into leader/participant/closure/dispatch prompts below
+# and used to sequence the Phase-4 participant dispatch (assignees of
+# earlier ready tasks dispatch first). Runs BEFORE the leader open (true
+# pre-run) so the plan exists for every prompt; replaces the old post-loop
+# warning-only Phase 2.5 (TASK-P1-02). All failures are warn-and-continue:
+# no node/module/board error may abort the ceremony. Event choice: the
+# event-store exposes a generic async appendEvent(type, agent, payload,
+# {baseDir}) (CEREMONY_CLOSED precedent below), so DAG_INVALID uses it
+# directly — no sync-adapter copy needed. Engine modules resolve project
+# copy first ($PROJECT/src/engine, absolutized by C7-34), else the sibling
+# copy next to this script (mirrors the estimation/telemetry hook sourcing).
+DAG_PLAN_FILE="$PROJECT/.agile_system/dag_dispatch_plan.json"
+DAG_VALID=1
+DAG_ORDER_TEXT="none"
+DAG_SKIPPED_TEXT="none"
+_CER_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+node - "$PROJECT" "$CEREM" "$_CER_SCRIPT_DIR" "${OPENCODE_DRY_RUN:-0}" "$DAG_PLAN_FILE" <<'NODE' >>"$LOG" 2>&1 || true
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+const ceremony = process.argv[3] || 'ceremony';
+const scriptDir = process.argv[4] || '';
+const dryRun = process.argv[5] === '1';
+const planFile = process.argv[6];
+function loadEngine(name) {
+  const cands = [path.join(root, 'src/engine', name)];
+  if (scriptDir) cands.push(path.join(scriptDir, '..', 'src/engine', name));
+  for (const c of cands) { if (fs.existsSync(c)) return require(c); }
+  throw new Error('module not found: ' + name + ' (tried ' + cands.join(', ') + ')');
+}
+function writePlan(plan) {
+  try {
+    fs.mkdirSync(path.dirname(planFile), { recursive: true });
+    fs.writeFileSync(planFile, JSON.stringify(plan, null, 2) + '\n');
+  } catch (e) { /* structured marker is best-effort */ }
+}
+(async () => {
+  try {
+    const { validateTaskDAG, topologicalSort } = loadEngine('dag-validator.js');
+    // Unreadable board -> throws to the outer catch (loud "DAG guard skipped",
+    // ceremony still continues) rather than masquerading as an empty graph.
+    const board = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'));
+    const tasks = (board.tasks || []).map(t => ({ id: t.id, depends_on: t.depends_on || [] })).filter(t => t.id);
+    const present = new Map(tasks.map(t => [t.id, t]));
+    const dangling = [];
+    const danglingSet = new Set();
+    for (const t of tasks) {
+      const missing = (t.depends_on || []).filter(d => !present.has(d));
+      if (missing.length) { dangling.push({ task: t.id, missing }); danglingSet.add(t.id); }
+    }
+    // Cycle members via the validator's documented error path, iterated so
+    // disjoint cycles are all collected (each pass removes >=1 member).
+    const cycleMembers = new Set();
+    const cycles = [];
+    let remaining = tasks.map(t => ({ id: t.id, depends_on: t.depends_on || [] }));
+    for (;;) {
+      try { validateTaskDAG(remaining); break; }
+      catch (e) {
+        const m = /detected:\s*(.+)$/m.exec(e.message || '');
+        const pathIds = m ? m[1].split('→').map(s => s.trim()).filter(Boolean) : [];
+        const uniq = [...new Set(pathIds)].filter(id => present.has(id));
+        if (!uniq.length) {
+          remaining.forEach(t => cycleMembers.add(t.id));
+          cycles.push(pathIds.join(' → ') || e.message);
+          remaining = [];
+          break;
+        }
+        cycles.push(uniq.join(' → '));
+        uniq.forEach(id => cycleMembers.add(id));
+        const rm = new Set(uniq);
+        remaining = remaining.filter(t => !rm.has(t.id));
+        if (!remaining.length) break;
+      }
+    }
+    // Transitive dependents of any seed (cycle member or dangling-dependent)
+    // are "in/under the invalid component" and skipped with it.
+    const dependents = new Map();
+    for (const t of tasks) for (const d of (t.depends_on || [])) {
+      if (!present.has(d)) continue;
+      if (!dependents.has(d)) dependents.set(d, []);
+      dependents.get(d).push(t.id);
+    }
+    const skippedSet = new Set([...cycleMembers, ...danglingSet]);
+    const queue = [...skippedSet];
+    while (queue.length) {
+      const cur = queue.pop();
+      for (const dep of (dependents.get(cur) || [])) {
+        if (!skippedSet.has(dep)) { skippedSet.add(dep); queue.push(dep); }
+      }
+    }
+    const skipped = tasks.filter(t => skippedSet.has(t.id)).map(t => t.id);
+    const ready = tasks.filter(t => !skippedSet.has(t.id));
+    let order = [];
+    let topoError = null;
+    try { order = topologicalSort(ready); }
+    catch (e) {
+      topoError = e.message;
+      console.log('### [DAG_INVALID] (auto) — ADVISORY (TASK-C7-37)\n\n**[DAG GUARD WARNING] ' + e.message + ' — ceremony continues (advisory, not hard-fail).**');
+      order = [];
+    }
+    const invalid = cycleMembers.size > 0 || dangling.length > 0 || !!topoError;
+    const plan = {
+      version: 1,
+      policy: 'advisory-skip-affected-only (TASK-C7-37 CEO ruling)',
+      generated_at: new Date().toISOString(),
+      ceremony,
+      valid: !invalid,
+      task_count: tasks.length,
+      cycles,
+      cycle_members: tasks.filter(t => cycleMembers.has(t.id)).map(t => t.id),
+      dangling,
+      skipped,
+      order,
+      topo_error: topoError
+    };
+    writePlan(plan);
+    if (!invalid) {
+      console.log('### [DAG GUARD] (auto)\n\nDependency graph valid — no cycles across ' + tasks.length + ' board tasks. (TASK-P1-02; TASK-C7-37 advisory pre-run)\n- Dispatch order (topologicalSort, dependencies first): ' + (order.join(' → ') || 'none') + '\n- Skipped this ceremony: none');
+    } else {
+      const cyc = cycles.length ? cycles.join('; ') : 'none';
+      const dang = dangling.length ? dangling.map(d => d.task + ' → missing [' + d.missing.join(', ') + ']').join('; ') : 'none';
+      console.log('### [DAG_INVALID] (auto) — ADVISORY (TASK-C7-37)\n\n**[DAG GUARD WARNING] Invalid board dependency graph — ceremony continues (ADVISORY per CEO ruling, not hard-fail). Skipping ONLY affected tasks this ceremony; all other tasks dispatch normally.**\n- Cycles: ' + cyc + '\n- Dangling depends_on: ' + dang + '\n- SKIPPED_THIS_CEREMONY: ' + (skipped.join(', ') || 'none') + '\n- Dispatch order (remaining ready tasks): ' + (order.join(' → ') || 'none'));
+      if (!dryRun) {
+        try {
+          const { appendEvent } = loadEngine('event-store.js');
+          await appendEvent('DAG_INVALID', 'ceremony-run', { ceremony, cycles, cycle_members: plan.cycle_members, dangling, skipped, order }, { baseDir: root });
+          console.error('[ceremony-run] audit: DAG_INVALID event appended');
+        } catch (e) {
+          console.error('[ceremony-run] audit skipped (DAG_INVALID): ' + e.message);
+        }
+      }
+    }
+  } catch (e) {
+    writePlan({ version: 1, policy: 'advisory-skip-affected-only (TASK-C7-37 CEO ruling)', generated_at: new Date().toISOString(), ceremony, valid: true, guard_skipped: e.message, cycles: [], cycle_members: [], dangling: [], skipped: [], order: [] });
+    console.log('### [DAG GUARD] (auto)\n\nDAG guard skipped: ' + e.message + ' (TASK-C7-37 advisory — ceremony continues)');
+  }
+})();
+NODE
+if [ -f "$DAG_PLAN_FILE" ]; then
+  DAG_EXTRACT="$(python3 - "$DAG_PLAN_FILE" 2>/dev/null <<'PY' || true
+import json,sys
+try:
+    p=json.load(open(sys.argv[1]))
+except Exception:
+    p={}
+def clean(x):
+    return ''.join(c if (c.isalnum() or c in '._:-') else '_' for c in str(x))
+order=[clean(x) for x in (p.get('order') or [])]
+skipped=[clean(x) for x in (p.get('skipped') or [])]
+print('0' if p.get('valid') is False else '1')
+print(' -> '.join(order) if order else 'none')
+print(', '.join(skipped) if skipped else 'none')
+PY
+)"
+  if [ -n "${DAG_EXTRACT:-}" ]; then
+    DAG_VALID="$(printf '%s\n' "$DAG_EXTRACT" | sed -n '1p')"
+    DAG_ORDER_TEXT="$(printf '%s\n' "$DAG_EXTRACT" | sed -n '2p')"
+    DAG_SKIPPED_TEXT="$(printf '%s\n' "$DAG_EXTRACT" | sed -n '3p')"
+    [ -n "$DAG_ORDER_TEXT" ] || DAG_ORDER_TEXT="none"
+    [ -n "$DAG_SKIPPED_TEXT" ] || DAG_SKIPPED_TEXT="none"
+  fi
+fi
+DAG_DISPATCH_NOTE="DAG dispatch plan (TASK-C7-37 advisory): dispatch ready tasks in this dependency order: ${DAG_ORDER_TEXT}. SKIPPED_THIS_CEREMONY (do NOT dispatch this ceremony): ${DAG_SKIPPED_TEXT}."
+if [ "${DAG_VALID:-1}" != "1" ]; then
+  echo "[ceremony-run] DAG_INVALID (advisory): invalid board dependency graph — skipping only affected tasks this ceremony (see [DAG_INVALID] section in $LOG and $DAG_PLAN_FILE); ceremony continues" >&2
+fi
+
 # ---- phase 1: TRIGGER — leader reads PLAN, opens with greeting + tag
 echo "[ceremony-run] TRIGGER: $LEADER reads ceremony plan and opens"
 PLAN_CTX=".agile_system/board.json (task board) and docs/strategy/okrs.md (OKRs) if present"
@@ -491,6 +670,8 @@ fi
   echo "- Participants: $(echo "$PARTICIPANTS" | tr '|' ' ')"
   echo "- Opened: $TS"
   echo "- Goal: $PLAN_GOAL"
+  echo "- DAG dispatch order (TASK-C7-37 advisory): $DAG_ORDER_TEXT"
+  echo "- DAG skipped this ceremony: $DAG_SKIPPED_TEXT"
   if [ "${CEREMONY_QA:-0}" = "1" ]; then
     echo "- Game pool (QA tests):"
     echo "$QA_GAMES" | sed 's/^/  - /'
@@ -503,7 +684,7 @@ OPEN="$(invoke_agent "$LEADER" "You are the qa-agent running a QA ceremony to te
 $QA_GAMES
 Game roles are NOT tied to company roles — every agent plays any role you assign. OPEN the game: invent the absurd premise, take the first role yourself in your opening message, and TAG the next participant with an @mention (assign them a fake title), e.g. '@dev-agent, as National Minister of Bird Affairs, what do you say?'. Return ONLY your opening message (must include an @mention to hand off).")"
 else
-OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, leader/orchestrator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony in the shared context file at $LOG with a STRUCTURED state summary (no greeting/social facilitation): session goal from the plan, current board/quota state, known blockers — then TAG the next participant to speak with an @mention — e.g. '@tech-lead-agent what do you think about that blocker?'. Return ONLY your opening message (may contain @mentions).")"
+OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, leader/orchestrator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony in the shared context file at $LOG with a STRUCTURED state summary (no greeting/social facilitation): session goal from the plan, current board/quota state, known blockers — then TAG the next participant to speak with an @mention — e.g. '@tech-lead-agent what do you think about that blocker?'. Return ONLY your opening message (may contain @mentions). $DAG_DISPATCH_NOTE")"
 fi
 if [ -n "$OPEN" ]; then
   ctx_append "$LEADER" "$OPEN"
@@ -575,36 +756,19 @@ while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
     AGENT_TURNS[$AG]=$((AC+1))
     echo "[ceremony-run] triggering @$AG (turn $TURNS, agent turn $((AC+1)))"
     mark_consumed "$AG"
-    REPLY="$(invoke_agent "$AG" "You are the $AG agent in the $CEREM ceremony. Read the FULL shared context at $LOG (all previous messages + @mentions) and your domain files (board: .agile_system/board.json; your RAM: .agile_system/agent_workspaces/${AG//-/_}/context.md). Post your response: address what was asked of you, give your 3-point status (Done/Doing/Blocked) if relevant, and IF another participant should weigh in, tag them '@<peer> <question>' at the end. Concise, technical, no fluff. Return ONLY your message (may contain @mentions).")"
+    REPLY="$(invoke_agent "$AG" "You are the $AG agent in the $CEREM ceremony. Read the FULL shared context at $LOG (all previous messages + @mentions) and your domain files (board: .agile_system/board.json; your RAM: .agile_system/agent_workspaces/${AG//-/_}/context.md). Post your response: address what was asked of you, give your 3-point status (Done/Doing/Blocked) if relevant, and IF another participant should weigh in, tag them '@<peer> <question>' at the end. Concise, technical, no fluff. Return ONLY your message (may contain @mentions). $DAG_DISPATCH_NOTE")"
     ctx_append "$AG" "$REPLY"
     append_entry "$AG" "status" "$REPLY" >/dev/null
   done
 done
 
-# ---- phase 2.5: DAG DEPENDENCY GUARD (TASK-P1-02, warning-only) ------
-# Before the runner closes/moves board tasks, validate the dependency graph
-# over the live board. If a cycle would form (e.g. task X depends_on Y and
-# Y depends_on X), log a visible warning to the session log — but NEVER
-# hard-fail the ceremony (dependency metadata is advisory on this board).
-node - "$PROJECT" <<'NODE' >>"$LOG" 2>&1 || true
-const fs = require('fs');
-const path = require('path');
-const root = process.argv[2];
-try {
-  const { validateTaskDAG } = require(path.join(root, 'src/engine/dag-validator.js'));
-  const board = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'));
-  const tasks = (board.tasks || []).map(t => ({ id: t.id, depends_on: t.depends_on || [] }));
-  if (tasks.length === 0) { process.exit(0); }
-  try {
-    validateTaskDAG(tasks);
-    console.log('### [DAG GUARD] (auto)\n\nDependency graph valid — no cycles across ' + tasks.length + ' board tasks. (TASK-P1-02)');
-  } catch (e) {
-    console.log('### [DAG GUARD WARNING] (auto)\n\n**' + e.message + ' — review before closing dependent tasks (TASK-P1-02).**');
-  }
-} catch (e) {
-  console.log('### [DAG GUARD] (auto)\n\nDAG guard skipped: ' + e.message);
-}
-NODE
+# ---- phase 2.5: DAG DEPENDENCY GUARD — MOVED TO PHASE 0 (TASK-C7-37) ------
+# The TASK-P1-02 warning-only guard that used to live here now runs as the
+# Phase-0 pre-run guard above (before the leader open), per the CEO advisory
+# ruling: loud [DAG_INVALID] section + structured plan marker + DAG_INVALID
+# audit event + skip-affected-only + topologicalSort dispatch ordering.
+# Nothing to do here — closure proceeds for ready tasks only (prompts carry
+# the DAG dispatch note).
 
 # ---- phase 3: CLOSURE (always runs — idempotent: writes summary + closes board) ---
 echo "[ceremony-run] CLOSURE: $LEADER synthesizes summary + actions"
@@ -616,7 +780,7 @@ CEREMONY_INVOKE_MODE="closure"
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
 CLOSE="$(invoke_agent "$LEADER" "You are the qa-agent. Read the FULL shared context at $LOG (the social game just played). Assess the inter-agent communication: did each agent answer their @mention, stay in character, build on the previous message, and hand off cleanly to the next? Reply with EXACTLY one line: 'QA_VERDICT: WORKS' if the chain flowed well, or 'QA_VERDICT: FAIL <short reason>' if agents missed mentions, replied empty, or broke the chain.")"
 else
-CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON.")"
+CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON. $DAG_DISPATCH_NOTE Do not create actions for SKIPPED_THIS_CEREMONY tasks.")"
 fi
 CEREMONY_INVOKE_MODE="normal"
 python3 - "$BOARD" "$CLOSE" "$(date +%Y-%m-%d_%H%M)" <<'PY'
@@ -780,6 +944,37 @@ fi
 
 # ---- phase 4: DISPATCH — each participant pulls info into own RAM --
 IFS='|' read -ra PARR <<< "$PARTICIPANTS"
+# TASK-C7-37: sequence Phase-4 dispatch by the pre-run DAG plan — participants
+# owning earlier ready tasks (topologicalSort order) dispatch first; ties and
+# participants with no ready tasks keep their original order (stable).
+if [ -f "$DAG_PLAN_FILE" ] && [ -n "$PARTICIPANTS" ]; then
+  DAG_ORDERED_PARTICIPANTS="$(python3 - "$DAG_PLAN_FILE" "$PROJECT/.agile_system/board.json" "$PARTICIPANTS" 2>/dev/null <<'PY' || true
+import json,sys
+plan_path, board_path, participants = sys.argv[1:4]
+parts=[p for p in participants.split('|') if p]
+try:
+    plan=json.load(open(plan_path))
+except Exception:
+    plan={}
+try:
+    board=json.load(open(board_path))
+except Exception:
+    board={}
+assignee={t.get('id'):(t.get('assignee') or t.get('assigned_agent') or '') for t in (board.get('tasks') or [])}
+seq=[]
+for tid in (plan.get('order') or []):
+    a=assignee.get(tid,'')
+    if a in parts and a not in seq:
+        seq.append(a)
+seq.extend(p for p in parts if p not in seq)
+print('|'.join(seq))
+PY
+)"
+  if [ -n "${DAG_ORDERED_PARTICIPANTS:-}" ]; then
+    IFS='|' read -ra PARR <<< "$DAG_ORDERED_PARTICIPANTS"
+    echo "[ceremony-run] DAG dispatch order (TASK-C7-37): participants sequenced as $DAG_ORDERED_PARTICIPANTS (ready tasks: $DAG_ORDER_TEXT; skipped: $DAG_SKIPPED_TEXT)"
+  fi
+fi
 for AG in "${PARR[@]}"; do
   [ -z "$AG" ] && continue
   # TASK-C7-21 graceful degradation: RAM-pull dispatches are optional post-
@@ -809,7 +1004,7 @@ print("  ram digest appended (dry-run)")
 PY
     continue
   fi
-  DIGEST="$(invoke_agent "$AG" "You are $AG. The $CEREM ceremony just closed. Read the full ceremony context at $LOG. Extract ONLY the information relevant to YOUR role (decisions, actions assigned to you, dependencies, insights) and append a '## Ceremony Digest ($CEREM)' section to your RAM file at $RAM, and update 'Immediate Next Action' if it changed. Return the digest text you appended.")"
+  DIGEST="$(invoke_agent "$AG" "You are $AG. The $CEREM ceremony just closed. Read the full ceremony context at $LOG. Extract ONLY the information relevant to YOUR role (decisions, actions assigned to you, dependencies, insights) and append a '## Ceremony Digest ($CEREM)' section to your RAM file at $RAM, and update 'Immediate Next Action' if it changed. Return the digest text you appended. $DAG_DISPATCH_NOTE Tasks assigned to you that are SKIPPED_THIS_CEREMONY must not be dispatched this ceremony.")"
   if [ -n "$DIGEST" ] && [ "$DIGEST" != "(no reply)" ]; then
     python3 - "$RAM" "$DIGEST" "$CEREM" <<'PY'
 import sys,datetime

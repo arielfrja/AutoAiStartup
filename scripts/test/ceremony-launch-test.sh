@@ -64,6 +64,16 @@
 #         IDLE written into the CORRECT fixture ceremony_state.json
 #     (c) bash -n both scripts; nonexistent root -> clear "project not
 #         found" exit 1 from both (no phantom relative tree created)
+#  18 DAG pre-run guard (TASK-C7-37, CEO advisory ruling): phase-0 guard in
+#     ceremony-run.sh consumes validateTaskDAG + topologicalSort over the live
+#     board — (a) valid DAG -> dispatch order respects edges (stub capture:
+#     Phase-4 participant dispatch sequenced by ready-task assignees), plan
+#     marker order=T1,T2,T3, no DAG_INVALID; (b) cycle -> DAG_INVALID loud in
+#     log+stderr, DAG_INVALID audit event appended, only cycle members +
+#     transitive dependents skipped (plan marker), other task's owner
+#     dispatches first, ceremony still closes + wrapper end IDLE (invoked
+#     with a RELATIVE root, C7-34 regression); (c) dangling depends_on ->
+#     dependent + its dependent skipped, others proceed, event + IDLE.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -717,6 +727,142 @@ OUT="$(cd "$TESTROOT" && "$BASH_BIN" "$CEREMONY_SRC" no-such-project-xyz end mic
 [ "$RC" != "0" ]; check "c7-43-ceremony-nonexistent-root-exits-nonzero" $?
 printf '%s' "$OUT" | grep -q 'project not found: no-such-project-xyz'
 check "c7-43-ceremony-nonexistent-root-clear-error" $?
+
+# --------------------------------------------------------------------- 18 --
+echo "--- [18] DAG pre-run guard advisory ruling (TASK-C7-37) ---"
+grep -qF 'topologicalSort(ready)' "$RUN_SRC"; check "c7-37-topologicalSort-prod-consumer-in-ceremony-run" $?
+grep -qF "appendEvent('DAG_INVALID'" "$RUN_SRC"; check "c7-37-DAG_INVALID-audit-event-append" $?
+grep -qF 'DAG_ORDERED_PARTICIPANTS' "$RUN_SRC"; check "c7-37-phase4-dispatch-sequenced-by-dag-plan" $?
+grep -qF 'DAG_DISPATCH_NOTE' "$RUN_SRC"; check "c7-37-dag-note-injected-into-prompts" $?
+
+make_project_dag() { # $1=participants joined by | ; $2=board JSON
+  rm -rf -- "$PROJ"
+  mkdir -p "$PROJ/.agile_system/meetings" "$PROJ/docs/meetings" "$PROJ/src/engine"
+  cp "$REPO_ROOT/src/engine/dag-validator.js" "$REPO_ROOT/src/engine/event-store.js" \
+    "$PROJ/src/engine/"
+  python3 - "$PROJ" "$1" "$2" <<'PY'
+import json,os,sys
+proj, parts_csv, board_json = sys.argv[1:4]
+parts=[p for p in parts_csv.split('|') if p] if parts_csv else []
+state={"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":parts,"log":"docs/meetings/fixture_session.md"}
+json.dump(state, open(os.path.join(proj,'.agile_system/ceremony_state.json'),'w'))
+json.dump(json.loads(board_json), open(os.path.join(proj,'.agile_system/board.json'),'w'))
+for p in parts:
+    d=os.path.join(proj,'.agile_system/agent_workspaces',p.replace('-','_'))
+    os.makedirs(d,exist_ok=True)
+    open(os.path.join(d,'context.md'),'w').write('RAM_SENTINEL\n')
+PY
+  printf '# fixture session log\n' > "$PROJ/docs/meetings/fixture_session.md"
+}
+
+plan_get() { # plan_get <key> -> comma-joined list / scalar from dag plan marker
+  python3 - "$PROJ/.agile_system/dag_dispatch_plan.json" "$1" <<'PY'
+import json,sys
+try:
+    p=json.load(open(sys.argv[1]))
+except Exception:
+    p={}
+v=p.get(sys.argv[2],'')
+if isinstance(v,list):
+    print(','.join(str(x) for x in v))
+elif v is True:
+    print('true')
+elif v is False:
+    print('false')
+else:
+    print(v)
+PY
+}
+
+dispatch_agent_order() { # Phase-4 dispatch invocations (--agent X) in capture order
+  grep 'Ceremony Digest' "$PATH_CAPTURE" 2>/dev/null | sed -n 's/.*--agent \([^ ]*\).*/\1/p'
+}
+
+echo "--- [18a] valid DAG: dispatch order respects edges ---"
+make_project_dag "qa-agent|dev-agent|po-agent" \
+  '{"tasks":[{"id":"T3","depends_on":["T2"],"assignee":"qa-agent"},{"id":"T2","depends_on":["T1"],"assignee":"dev-agent"},{"id":"T1","depends_on":[],"assignee":"po-agent"}]}'
+: > "$PATH_CAPTURE"
+OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-37-valid-ceremony-exit-0" $?
+board_closed; check "c7-37-valid-board-CLOSED" $?
+grep -q 'Dependency graph valid' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-valid-DAG-guard-logged" $?
+grep -q 'DAG_INVALID' "$PROJ/docs/meetings/fixture_session.md"; [ $? -ne 0 ]
+check "c7-37-valid-no-DAG_INVALID-in-log" $?
+printf '%s' "$OUT" | grep -q 'DAG_INVALID'; [ $? -ne 0 ]
+check "c7-37-valid-no-DAG_INVALID-stderr" $?
+[ "$(plan_get valid)" = "true" ]; check "c7-37-valid-plan-valid-true" $?
+[ "$(plan_get order)" = "T1,T2,T3" ]; check "c7-37-valid-plan-order-dependencies-first" $?
+[ -z "$(plan_get skipped)" ]; check "c7-37-valid-plan-skipped-empty" $?
+grep -qF 'DAG dispatch order (TASK-C7-37 advisory): T1 -> T2 -> T3' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-valid-meeting-plan-carries-topo-order" $?
+grep -q 'DAG dispatch plan' "$PATH_CAPTURE"; check "c7-37-valid-dispatch-note-in-stub-prompts" $?
+[ "$(dispatch_agent_order | paste -sd, -)" = "po-agent,dev-agent,qa-agent" ]
+check "c7-37-valid-phase4-dispatch-order-follows-topo-assignees" $?
+grep -q 'Ceremony Digest' "$PROJ/.agile_system/agent_workspaces/po_agent/context.md"
+check "c7-37-valid-first-in-topo-order-dispatched" $?
+
+echo "--- [18b] cycle: DAG_INVALID logged+event, only affected skipped, ceremony closes (RELATIVE root) ---"
+make_project_dag "dev-agent|qa-agent" \
+  '{"tasks":[{"id":"CY-A","depends_on":["CY-B"],"assignee":"dev-agent"},{"id":"CY-B","depends_on":["CY-A"],"assignee":"qa-agent"},{"id":"CY-D","depends_on":["CY-A"],"assignee":"dev-agent"},{"id":"OK-1","depends_on":[],"assignee":"qa-agent"}]}'
+: > "$PATH_CAPTURE"
+OUT="$(cd "$TESTROOT" && timeout 60 env -u OPENCODE_BIN \
+  PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" project micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-37-cycle-ceremony-exit-0-advisory-not-hardfail" $?
+board_closed; check "c7-37-cycle-board-CLOSED" $?
+printf '%s' "$OUT" | grep -q 'DAG_INVALID'; check "c7-37-cycle-DAG_INVALID-loud-stderr" $?
+grep -q '### \[DAG_INVALID\]' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-cycle-DAG_INVALID-loud-in-session-log" $?
+grep -qF 'SKIPPED_THIS_CEREMONY: CY-A, CY-B, CY-D' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-cycle-skipped-listed-in-log" $?
+grep -qF 'Dispatch order (remaining ready tasks): OK-1' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-cycle-ready-task-still-in-dispatch-order" $?
+[ "$(plan_get valid)" = "false" ]; check "c7-37-cycle-plan-valid-false" $?
+[ "$(plan_get cycle_members)" = "CY-A,CY-B" ]; check "c7-37-cycle-plan-cycle-members" $?
+[ "$(plan_get skipped)" = "CY-A,CY-B,CY-D" ]; check "c7-37-cycle-plan-skips-only-affected-plus-dependents" $?
+[ "$(plan_get order)" = "OK-1" ]; check "c7-37-cycle-plan-order-excludes-skipped" $?
+ls "$PROJ"/.agile_system/events/*DAG_INVALID*.json >/dev/null 2>&1
+check "c7-37-cycle-DAG_INVALID-audit-event-file" $?
+grep -q '"eventType": "DAG_INVALID"' "$PROJ"/.agile_system/events/*DAG_INVALID*.json 2>/dev/null
+check "c7-37-cycle-DAG_INVALID-event-type" $?
+[ ! -e "$TESTROOT/.agile_system/dag_dispatch_plan.json" ]
+check "c7-37-cycle-relative-root-plan-under-absolute-project-not-cwd" $?
+[ "$(dispatch_agent_order | paste -sd, -)" = "qa-agent,dev-agent" ]
+check "c7-37-cycle-other-task-owner-dispatched-first" $?
+grep -q 'Ceremony Digest' "$PROJ/.agile_system/agent_workspaces/qa_agent/context.md"
+check "c7-37-cycle-unaffected-participant-dispatch-proceeds" $?
+(cd "$TESTROOT" && "$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" project end micro_sync >/dev/null 2>&1)
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-37-cycle-ceremony-reaches-IDLE" $?
+
+echo "--- [18c] dangling depends_on: dependent skipped, others proceed ---"
+make_project_dag "dev-agent|qa-agent" \
+  '{"tasks":[{"id":"DANGLE-1","depends_on":["MISSING-9"],"assignee":"dev-agent"},{"id":"DANGLE-2","depends_on":["DANGLE-1"],"assignee":"dev-agent"},{"id":"OK-2","depends_on":[],"assignee":"qa-agent"}]}'
+: > "$PATH_CAPTURE"
+OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-37-dangling-ceremony-exit-0" $?
+board_closed; check "c7-37-dangling-board-CLOSED" $?
+grep -q '### \[DAG_INVALID\]' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-dangling-DAG_INVALID-loud-in-session-log" $?
+grep -qF 'Dangling depends_on' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-dangling-logged-as-dangling" $?
+grep -qF 'MISSING-9' "$PROJ/docs/meetings/fixture_session.md"
+check "c7-37-dangling-missing-id-named" $?
+[ "$(plan_get valid)" = "false" ]; check "c7-37-dangling-plan-valid-false" $?
+[ "$(plan_get skipped)" = "DANGLE-1,DANGLE-2" ]; check "c7-37-dangling-plan-skips-dependent-and-its-dependent" $?
+[ "$(plan_get order)" = "OK-2" ]; check "c7-37-dangling-plan-order-unaffected-only" $?
+ls "$PROJ"/.agile_system/events/*DAG_INVALID*.json >/dev/null 2>&1
+check "c7-37-dangling-DAG_INVALID-audit-event-file" $?
+[ "$(dispatch_agent_order | paste -sd, -)" = "qa-agent,dev-agent" ]
+check "c7-37-dangling-other-task-owner-dispatched-first" $?
+"$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" "$PROJ" end micro_sync >/dev/null 2>&1
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-37-dangling-ceremony-reaches-IDLE" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
