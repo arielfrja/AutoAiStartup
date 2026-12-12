@@ -84,6 +84,17 @@
 #     even across multiple halted turns (turn loop x2 + Phase-4 dispatch);
 #     qa-agent still dispatches (turn + RAM digest), board CLOSED, ceremony
 #     reaches IDLE via wrapper end. Subsystem halt, ceremony continues.
+#  20 cadence participants vs active_agents subset (TASK-C7-28, R4):
+#     scripts/lib/ceremony-participants.sh derivation sourced directly +
+#     ceremony.sh start integration on fixtures — (a) core-11 subset filters
+#     ux/cmo/cs out of sprint/exec rosters, micro unchanged; (b) on-demand
+#     role holding a READY (SPRINT_BACKLOG_REFINEMENT) or ACTIVE
+#     (DEV_EXECUTION) task JOINS, upstream-only (ROADMAP_BUILDING) or
+#     CLOSED-only does not; (c) empty active_agents = full roster;
+#     (d) empty intersection = [] (no full-roster resurrection);
+#     (e) executive_board_review alias + research/update rosters; missing
+#     board => intersection only; ceremony.sh start writes the derived
+#     participants into ceremony_state.json and end returns IDLE.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -961,6 +972,91 @@ check "c7-38-halted-agent-no-RAM-digest" $?
 "$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" "$PROJ" end micro_sync >/dev/null 2>&1
 grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
 check "c7-38-ceremony-reaches-IDLE-after-gate4-halt" $?
+
+# --------------------------------------------------------------------- 20 --
+echo "--- [20] cadence participants vs active_agents subset (TASK-C7-28) ---"
+CP_LIB="$REPO_ROOT/scripts/lib/ceremony-participants.sh"
+"$BASH_BIN" -n "$CP_LIB"; check "c7-28-participants-lib-bash-n" $?
+"$BASH_BIN" -n "$REPO_ROOT/scripts/ceremony.sh"; check "c7-28-ceremony-bash-n" $?
+CORE11='["ceo-agent","po-agent","chief-scientist-agent","research-scientist-agent","tech-lead-agent","dev-agent","qa-agent","devops-agent","sm-agent","security-agent","agentops-agent"]'
+
+make_project_participants() { # $1=active_agents JSON ; $2=board tasks JSON (or "NONE" for no board)
+  rm -rf -- "$PROJ"
+  mkdir -p "$PROJ/.agile_system/meetings" "$PROJ/docs/meetings"
+  printf '{"active_agents":%s,"cadence":{}}' "$1" > "$PROJ/.agile_system/schedule.json"
+  if [ "$2" != "NONE" ]; then
+    printf '{"tasks":%s}' "$2" > "$PROJ/.agile_system/board.json"
+  fi
+  printf '# fixture session log\n' > "$PROJ/docs/meetings/fixture_session.md"
+}
+
+participants_of() { # $1=ceremony name -> comma-joined derived participants (lib sourced)
+  ( . "$CP_LIB"; ceremony_participants "$PROJ" "$1" ) \
+    | python3 -c 'import json,sys; print(",".join(json.load(sys.stdin)))'
+}
+
+echo "--- [20a] core-11 subset, no board work for on-demand roles ---"
+make_project_participants "$CORE11" '[]'
+[ "$(participants_of micro_sync)" = "dev-agent,qa-agent,tech-lead-agent,devops-agent,sm-agent" ]
+check "c7-28-micro-all-active-roster-unchanged" $?
+[ "$(participants_of sprint_cycle)" = "po-agent,tech-lead-agent,dev-agent,qa-agent,sm-agent" ]
+check "c7-28-sprint-ux-filtered-out-of-subset" $?
+[ "$(participants_of exec_review)" = "ceo-agent,security-agent,agentops-agent" ]
+check "c7-28-exec-cmo-cs-filtered-out-of-subset" $?
+
+echo "--- [20b] on-demand roles join only with READY/ACTIVE work ---"
+make_project_participants "$CORE11" '[
+  {"id":"T-UX-1","assignee":"ux-agent","state":"DEV_EXECUTION"},
+  {"id":"T-CS-1","assignee":"cs-agent","state":"SPRINT_BACKLOG_REFINEMENT"},
+  {"id":"T-CMO-1","assignee":"cmo-agent","state":"ROADMAP_BUILDING"},
+  {"id":"T-CMO-2","assigned_agent":"cmo-agent","status":"CLOSED"}
+]'
+[ "$(participants_of sprint_cycle)" = "po-agent,ux-agent,tech-lead-agent,dev-agent,qa-agent,sm-agent" ]
+check "c7-28-sprint-ux-joins-with-active-task" $?
+[ "$(participants_of exec_review)" = "ceo-agent,cs-agent,security-agent,agentops-agent" ]
+check "c7-28-exec-cs-joins-with-ready-task-cmo-upstream-only-excluded" $?
+
+echo "--- [20c] empty active_agents = full roster; alias + side cadences ---"
+make_project_participants '[]' '[]'
+[ "$(participants_of exec_review)" = "ceo-agent,cmo-agent,cs-agent,security-agent,agentops-agent" ]
+check "c7-28-empty-active-full-exec-roster" $?
+[ "$(participants_of executive_board_review)" = "ceo-agent,cmo-agent,cs-agent,security-agent,agentops-agent" ]
+check "c7-28-executive_board_review-alias-same-roster" $?
+[ "$(participants_of research_spike_review)" = "chief-scientist-agent,research-scientist-agent" ]
+check "c7-28-research-roster" $?
+[ "$(participants_of update_check)" = "sm-agent" ]
+check "c7-28-update-check-roster" $?
+[ "$(participants_of no_such_ceremony)" = "" ]
+check "c7-28-unknown-ceremony-empty" $?
+
+echo "--- [20d] empty intersection = [] (no full-roster resurrection) ---"
+make_project_participants '["dev-agent"]' '[]'
+[ "$(participants_of exec_review)" = "" ]
+check "c7-28-empty-intersection-yields-empty-not-roster" $?
+[ "$(participants_of micro_sync)" = "dev-agent" ]
+check "c7-28-micro-intersection-single-member" $?
+
+echo "--- [20e] missing board: intersection only, no crash ---"
+make_project_participants "$CORE11" 'NONE'
+[ "$(participants_of sprint_cycle)" = "po-agent,tech-lead-agent,dev-agent,qa-agent,sm-agent" ]
+check "c7-28-missing-board-still-subset-filters" $?
+
+echo "--- [20f] ceremony.sh start integration writes derived participants ---"
+make_project_participants "$CORE11" '[
+  {"id":"T-CS-1","assignee":"cs-agent","state":"SPRINT_BACKLOG_REFINEMENT"},
+  {"id":"T-CMO-1","assignee":"cmo-agent","state":"ROADMAP_BUILDING"}
+]'
+OUT="$("$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" "$PROJ" start exec_review 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-28-ceremony-start-exit-0" $?
+grep -q '"cs-agent"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-28-state-includes-on-demand-cs-with-ready-task" $?
+grep -q '"cmo-agent"' "$PROJ/.agile_system/ceremony_state.json"; [ $? -ne 0 ]
+check "c7-28-state-excludes-cmo-upstream-only" $?
+grep -q '"ceo-agent"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-28-state-includes-active-ceo" $?
+"$BASH_BIN" "$REPO_ROOT/scripts/ceremony.sh" "$PROJ" end exec_review >/dev/null 2>&1
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-28-ceremony-end-IDLE" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

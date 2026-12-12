@@ -22,37 +22,28 @@ NAME="${3:-}"
 
 STATE="$PROJECT/.agile_system/ceremony_state.json"
 
-PARTICIPANTS_MICRO='["dev-agent","qa-agent","tech-lead-agent","devops-agent","sm-agent"]'
-PARTICIPANTS_SPRINT='["po-agent","ux-agent","tech-lead-agent","dev-agent","qa-agent","sm-agent"]'
-PARTICIPANTS_EXEC='["ceo-agent","cmo-agent","cs-agent","security-agent","agentops-agent"]'
-
-case "$NAME" in
-  micro_sync) PARTICIPANTS="$PARTICIPANTS_MICRO" ;;
-  sprint_cycle) PARTICIPANTS="$PARTICIPANTS_SPRINT" ;;
-  exec_review) PARTICIPANTS="$PARTICIPANTS_EXEC" ;;
-esac
-
-# Dogfood active-subset gate (specs §9.4): if the instance schedule.json sets a
-# non-empty active_agents list, ceremonies invoke only that subset (catalog
-# cadence lists above stay the default). Empty/absent = full catalog.
-ACTIVE_AGENTS_FILE="$PROJECT/.agile_system/schedule.json"
-if [ -f "$ACTIVE_AGENTS_FILE" ]; then
-  FILTERED="$(python3 - "$ACTIVE_AGENTS_FILE" "$PARTICIPANTS" <<'PYFILTER'
-import json,sys
-try:
-    active=json.load(open(sys.argv[1])).get("active_agents") or []
-    parts=json.loads(sys.argv[2])
-except Exception:
-    print(sys.argv[2]); sys.exit(0)
-if active:
-    kept=[p for p in parts if p in active]
-    print(json.dumps(kept) if kept else sys.argv[2])
-else:
-    print(sys.argv[2])
-PYFILTER
-)"
-  [ -n "$FILTERED" ] && PARTICIPANTS="$FILTERED"
+# TASK-C7-28 (AgentOps R4): cadence participants are DERIVED, not static
+# lists — scripts/lib/ceremony-participants.sh implements the reconciled
+# rule: participants = (cadence roster ∩ active_agents) ∪ (roster roles
+# outside active_agents holding a READY/ACTIVE board task); empty
+# active_agents = full roster; empty intersection = [] (no resurrection
+# of the full roster, which the old inline filter fell back to).
+# Resolution mirrors the ceremony-run.sh hook sourcing: sibling lib copy
+# first, else the project copy. Missing lib => [] participants (the
+# leader still opens/closes via ceremony-run.sh; never a stale roster).
+PARTICIPANTS_LIB=""
+for _cp_try in "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/lib/ceremony-participants.sh" "$PROJECT/scripts/lib/ceremony-participants.sh"; do
+  if [ -f "$_cp_try" ]; then PARTICIPANTS_LIB="$_cp_try"; break; fi
+done
+if [ -n "$PARTICIPANTS_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$PARTICIPANTS_LIB"
+  PARTICIPANTS="$(ceremony_participants "$PROJECT" "$NAME")"
+else
+  echo "ceremony.sh: WARN ceremony-participants.sh not found — participants=[] (TASK-C7-28)" >&2
+  PARTICIPANTS="[]"
 fi
+[ -n "$PARTICIPANTS" ] || PARTICIPANTS="[]"
 
 case "$ACTION" in
   status)
