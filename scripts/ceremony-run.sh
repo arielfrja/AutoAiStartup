@@ -15,6 +15,18 @@
 # overrides the closure reserve (default budget/8, clamped to <=300s).
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
+# TASK-C7-34 (audit R-2, docs/strategy/p1-p2-completeness-audit-2026-12-12.md):
+# absolutize $PROJECT at startup, BEFORE any derived path (STATE/LOCK_FILE/
+# TMPSTATE/LOG/BOARD), node require() resolution, hook sourcing, or
+# ledger/event writes. A relative root makes Node's
+# require(path.join(root, 'src/engine/...')) collapse to a bare specifier
+# ('src/engine/dag-validator.js'), so the DAG guard and the CEREMONY_CLOSED
+# audit silently logged "skipped: Cannot find module ..." and never fired.
+# One absolutization here fixes every downstream $PROJECT use — no per-call
+# patches. Idiom mirrors scripts/check-updates.sh; the cd runs in a subshell
+# and does not change this script's cwd (all existing relative-to-launch-cwd
+# resolutions, e.g. parse-reply.py via dirname "$0", are unaffected).
+PROJECT="$(cd "$PROJECT" 2>/dev/null && pwd)" || { echo "project not found: $1" >&2; exit 1; }
 NAME="${2:?}"
 STATE="$PROJECT/.agile_system/ceremony_state.json"
 # ---- scheduler-proof env normalization (TASK-C7-16) ------------------
