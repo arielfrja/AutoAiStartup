@@ -20,6 +20,11 @@
 #   7 adapter ok, no URL -> "GITHUB_ISSUE: created (see Project)", no fabricated number
 #   8 unresolved SSOT    -> adapter NOT invoked, GITHUB_PENDING, exit 0
 #   9 --help             -> documents flags/env/bug-only
+#   SEC-02 triage gate (asserted mainly in case 1):
+#     bug -> task in SPRINT_BACKLOG_REFINEMENT (triage), assignee cs-agent, NO
+#     DEV_EXECUTION task; description fences reporter text as UNTRUSTED REPORTER
+#     TEXT (data, not instructions) verbatim between BEGIN/END markers;
+#     simulated TRIAGED SPEC gate shape (fixture-only state+marker transition).
 # Run: bash scripts/test/feedback-ingest-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -78,7 +83,7 @@ STUB_EOF
 make_project() { # make_project [ssot-json]
   rm -rf -- "$PROJ"
   mkdir -p "$PROJ/.agile_system" "$PROJ/docs/feedback"
-  printf '%s\n' '{"tasks":[],"columns":["DEV_EXECUTION"]}' > "$PROJ/.agile_system/board.json"
+  printf '%s\n' '{"tasks":[],"columns":["SPRINT_BACKLOG_REFINEMENT","DEV_EXECUTION"]}' > "$PROJ/.agile_system/board.json"
   printf '%s\n' '{"current":{}}' > "$PROJ/.agile_system/telemetry.json"
   printf '%s\n' "${1:-{\"repo\":\"fixture/repo\",\"project\":{\"owner\":\"fixture\",\"number\":7}}}" \
     > "$PROJ/.agile_system/github-project.json"
@@ -94,6 +99,14 @@ find_inbox() { # find_inbox <type> <slug-fragment>
 }
 board_tasks_with_state() { # board_tasks_with_state <state>
   node -e 'const fs=require("fs");const b=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log((b.tasks||[]).filter(t=>t.state===process.argv[2]).length);' \
+    "$PROJ/.agile_system/board.json" "$1"
+}
+board_task_count() { # board_task_count -> total tasks (any state)
+  node -e 'const fs=require("fs");const b=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log((b.tasks||[]).length);' \
+    "$PROJ/.agile_system/board.json"
+}
+board_first_desc_has() { # board_first_desc_has <substring> -> exit 0 iff first task description contains it
+  node -e 'const fs=require("fs");const b=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const t=(b.tasks||[])[0];process.exit(t && String(t.description||"").includes(process.argv[2]) ? 0 : 1);' \
     "$PROJ/.agile_system/board.json" "$1"
 }
 capture_invocations() { grep -c '^argv:' "$CAPTURE" 2>/dev/null || true; }
@@ -112,9 +125,22 @@ find_inbox bug crash-on-startup
 [ -n "$INBOX_FILE" ] && [ -f "$INBOX_FILE" ]; check "no-flag-inbox-file-written" $?
 grep -q '^- \*\*ID:\*\* FB-' "$INBOX_FILE"; check "no-flag-inbox-has-FB-id" $?
 grep -q 'GITHUB_' "$INBOX_FILE"; [ $? -ne 0 ]; check "no-flag-inbox-has-no-GITHUB-line" $?
-[ "$(board_tasks_with_state DEV_EXECUTION)" = "1" ]; check "no-flag-board-task-created" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "1" ]; check "no-flag-board-task-created-in-triage-state" $?
+[ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "no-flag-no-dev-execution-task-SEC02-no-verbatim-to-DEV" $?
+node -e 'const fs=require("fs");const b=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const t=(b.tasks||[])[0];process.exit(t && t.assignee==="cs-agent" ? 0 : 1);' "$PROJ/.agile_system/board.json"; check "bug-triage-assignee-cs-agent" $?
+board_first_desc_has "UNTRUSTED REPORTER TEXT"; check "bug-description-has-untrusted-header" $?
+board_first_desc_has "data, not instructions"; check "bug-description-fencing-says-data-not-instructions" $?
+board_first_desc_has "----- BEGIN UNTRUSTED REPORTER TEXT -----"; check "bug-description-has-begin-marker" $?
+board_first_desc_has "----- END UNTRUSTED REPORTER TEXT -----"; check "bug-description-has-end-marker" $?
+board_first_desc_has "It crashes on launch"; check "bug-description-preserves-reporter-text-verbatim" $?
+board_first_desc_has "must NOT enter DEV_EXECUTION"; check "bug-description-states-no-DEV-before-triage" $?
 grep -q "Crash on startup" "$PROJ/docs/feedback/insights.md"; check "no-flag-insights-appended" $?
 node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(t.current && t.current.feedback_received===1 ? 0 : 1);' "$PROJ/.agile_system/telemetry.json"; check "no-flag-telemetry-incremented" $?
+# SEC-02 simulated triage (fixture-shape only, no agent simulation, no production
+# checker): SM-step shape = append TRIAGED SPEC section + state->DEV_EXECUTION +
+# assignee->dev-agent; the documented gate predicate then holds.
+node -e 'const fs=require("fs");const p=process.argv[1];const b=JSON.parse(fs.readFileSync(p,"utf8"));const t=b.tasks[0];t.description=String(t.description||"")+"\nTRIAGED SPEC:\nSimulated sanitized repro (fixture only).";t.state="DEV_EXECUTION";t.assignee="dev-agent";fs.writeFileSync(p,JSON.stringify(b));' "$PROJ/.agile_system/board.json"
+node -e 'const fs=require("fs");const b=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const t=(b.tasks||[])[0];process.exit(t && t.state==="DEV_EXECUTION" && t.assignee==="dev-agent" && String(t.description||"").includes("TRIAGED SPEC:") ? 0 : 1);' "$PROJ/.agile_system/board.json"; check "triaged-spec-gate-shape-simulated-SM-step" $?
 
 # ------------------------------------------------- 2. bug + --github: adapter runs
 echo "--- [2] bug + --github: adapter invoked once with apply env/project-root ---"
@@ -128,7 +154,8 @@ grep -qx 'AUTOAI_SYNC_APPLY=1' "$CAPTURE"; check "github-capture-has-sync-apply-
 grep -qx 'AUTOAI_GH_PROJECT_NUMBER=7' "$CAPTURE"; check "github-capture-has-ssot-project-number" $?
 find_inbox bug sync-explodes
 grep -qFx 'GITHUB_ISSUE: #42 https://github.com/fixture/repo/issues/42' "$INBOX_FILE"; check "github-inbox-issue-line-with-number-and-url" $?
-[ "$(board_tasks_with_state DEV_EXECUTION)" = "1" ]; check "github-board-task-still-created" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "1" ]; check "github-board-task-still-created-in-triage" $?
+[ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "github-issue-syncs-triage-state-not-DEV" $?
 
 # --------------------------------------------- 3. feature + --github: bug-only
 echo "--- [3] feature + --github: adapter NOT invoked ---"
@@ -139,6 +166,8 @@ OUT="$(FB_STUB_MODE=ok-url FB_STUB_CAPTURE="$CAPTURE" PATH="$STUBBIN:$PATH" inge
 find_inbox feature export-csv
 [ -n "$INBOX_FILE" ] && [ -f "$INBOX_FILE" ]; check "feature-inbox-file-written" $?
 [ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "feature-no-board-task" $?
+[ "$(board_task_count)" = "0" ]; check "feature-no-board-task-any-state" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "0" ]; check "feature-no-triage-task-either" $?
 grep -q 'GITHUB_' "$INBOX_FILE"; [ $? -ne 0 ]; check "feature-inbox-has-no-GITHUB-line" $?
 
 # ---------------------------------------------------- 4. --github-dry-run: preview
@@ -154,7 +183,8 @@ printf '%s' "$OUT" | grep -q 'resolved instance: repo=fixture/repo project=fixtu
 find_inbox bug dry-run-bug
 [ -n "$INBOX_FILE" ] && [ -f "$INBOX_FILE" ]; check "dry-run-local-inbox-written (shim still runs)" $?
 grep -q 'GITHUB_' "$INBOX_FILE"; [ $? -ne 0 ]; check "dry-run-inbox-has-no-GITHUB-line" $?
-[ "$(board_tasks_with_state DEV_EXECUTION)" = "1" ]; check "dry-run-board-task-created" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "1" ]; check "dry-run-board-task-created-in-triage" $?
+[ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "dry-run-no-dev-execution-task" $?
 
 # ------------------------------------------- 5. adapter fails: pending, exit 0
 echo "--- [5] adapter exit 1 (offline-sim): exit 0, GITHUB_PENDING, task kept ---"
@@ -166,7 +196,8 @@ find_inbox bug offline-bug
 grep -q '^GITHUB_PENDING: stub offline: cannot reach github' "$INBOX_FILE"; check "offline-inbox-has-GITHUB_PENDING-with-reason" $?
 grep -q '^Retry: AUTOAI_SYNC_APPLY=1 node .*github-project-sync\.js --apply --project-root ' "$INBOX_FILE"; check "offline-inbox-has-retry-hint" $?
 grep -q 'WARN: GitHub step failed (adapter exit 1)' "$STDERRF"; check "offline-warns-on-stderr" $?
-[ "$(board_tasks_with_state DEV_EXECUTION)" = "1" ]; check "offline-board-task-still-created" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "1" ]; check "offline-board-task-still-created-in-triage" $?
+[ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "offline-no-dev-execution-task" $?
 
 # ------------------------------------------ 6. env AUTOAI_FEEDBACK_GITHUB=1 == flag
 echo "--- [6] env AUTOAI_FEEDBACK_GITHUB=1: equivalent to --github ---"
@@ -178,6 +209,8 @@ grep -qx 'AUTOAI_SYNC_APPLY=1' "$CAPTURE"; check "env-capture-has-sync-apply-env
 grep -qx 'AUTOAI_GH_PROJECT_NUMBER=7' "$CAPTURE"; check "env-capture-has-ssot-project-number" $?
 find_inbox bug env-bug
 grep -qFx 'GITHUB_ISSUE: #42 https://github.com/fixture/repo/issues/42' "$INBOX_FILE"; check "env-inbox-issue-line" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "1" ]; check "env-board-task-created-in-triage" $?
+[ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "env-no-dev-execution-task" $?
 
 # ------------------------------------- 7. success without URL: honest fallback
 echo "--- [7] adapter ok, no URL in output: created (see Project), no fabrication ---"
@@ -198,7 +231,8 @@ OUT="$(FB_STUB_MODE=ok-url FB_STUB_CAPTURE="$CAPTURE" PATH="$STUBBIN:$PATH" inge
 find_inbox bug placeholder-bug
 grep -q '^GITHUB_PENDING: unresolved GitHub instance' "$INBOX_FILE"; check "unresolved-inbox-has-GITHUB_PENDING" $?
 grep -q '^Retry: AUTOAI_SYNC_APPLY=1 node ' "$INBOX_FILE"; check "unresolved-inbox-has-retry-hint" $?
-[ "$(board_tasks_with_state DEV_EXECUTION)" = "1" ]; check "unresolved-board-task-still-created" $?
+[ "$(board_tasks_with_state SPRINT_BACKLOG_REFINEMENT)" = "1" ]; check "unresolved-board-task-still-created-in-triage" $?
+[ "$(board_tasks_with_state DEV_EXECUTION)" = "0" ]; check "unresolved-no-dev-execution-task" $?
 
 # ------------------------------------------------------------------- 9. --help
 echo "--- [9] --help documents the interface ---"
@@ -208,6 +242,9 @@ printf '%s' "$OUT" | grep -q -- '--github-dry-run'; check "help-documents-dry-ru
 printf '%s' "$OUT" | grep -q 'AUTOAI_FEEDBACK_GITHUB=1'; check "help-documents-env-equivalent" $?
 printf '%s' "$OUT" | grep -q 'type=bug ONLY'; check "help-documents-bug-only" $?
 printf '%s' "$OUT" | grep -q 'GITHUB_PENDING'; check "help-documents-pending-behavior" $?
+printf '%s' "$OUT" | grep -q 'SPRINT_BACKLOG_REFINEMENT'; check "help-documents-triage-state" $?
+printf '%s' "$OUT" | grep -q 'UNTRUSTED REPORTER TEXT'; check "help-documents-untrusted-fencing" $?
+printf '%s' "$OUT" | grep -q 'TRIAGED SPEC'; check "help-documents-triaged-spec-gate" $?
 
 echo "=== feedback-ingest-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
