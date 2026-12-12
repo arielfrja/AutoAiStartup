@@ -196,10 +196,25 @@ resolve_repo() {
   REPO_RESOLVED="${AUTOAI_REPO:-}"
   if [ -z "$REPO_RESOLVED" ] && command -v git >/dev/null 2>&1 && git -C "$PROJECT" remote get-url origin >/dev/null 2>&1; then
     local url; url="$(git -C "$PROJECT" remote get-url origin)"
+    while [ "${url%/}" != "$url" ]; do url="${url%/}"; done
     case "$url" in
-      *github.com/*) REPO_RESOLVED="$(printf '%s' "$url" | sed -E 's#.*github\.com[/:]([^/]+/[^/]+)(\.git)?$#\1#')" ;;
+      *github.com/*|*github.com:*)
+        REPO_RESOLVED="$(printf '%s' "$url" | sed -E 's#.*github\.com[/:]([^/]+/[^/]+)$#\1#')" ;;
     esac
   fi
+  # Normalize to a bare owner/repo slug (TASK-C7-33): strip trailing slashes
+  # and a trailing .git suffix. The greedy second [^/]+ in the sed above
+  # swallows ".git" itself (the old trailing (\.git)? group could never
+  # match), so the suffix is stripped here instead — this also covers the
+  # AUTOAI_REPO override, which is stripped the same way defensively.
+  # Every REPO_RESOLVED caller expects the slug form (gh api repos/<slug>/…,
+  # gh pr --repo, release archive URL, token-mint --repo); none expects a
+  # .git form (verified by grep of all callers).
+  while [ "${REPO_RESOLVED%/}" != "$REPO_RESOLVED" ]; do REPO_RESOLVED="${REPO_RESOLVED%/}"; done
+  case "$REPO_RESOLVED" in
+    *.git) REPO_RESOLVED="${REPO_RESOLVED%.git}" ;;
+  esac
+  while [ "${REPO_RESOLVED%/}" != "$REPO_RESOLVED" ]; do REPO_RESOLVED="${REPO_RESOLVED%/}"; done
   printf '%s' "$REPO_RESOLVED"
 }
 
