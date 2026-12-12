@@ -545,6 +545,21 @@ if [ -n "$_eh_lib" ]; then
   estimation_close_hook "$CEREM" "$PROJECT" "$LOG" || true
 fi
 
+# ---- TASK-C7-18 TELEMETRY DERIVATION (warn-only, never fails ceremony) ----
+# Source the hook lib (sibling of this script, else project copy); it runs
+# telemetry-derive.js at ceremony close (board/OKR/inbox/ledger-derived
+# counters + live quota probe -> .agile_system/telemetry.json) and appends
+# the one-line `[telemetry] derived ...` summary to the session log
+# (exec_review included). Mirrors the estimation hook contract above.
+_th_lib=""
+for _th_try in "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/telemetry-hook.sh" "$PROJECT/scripts/lib/telemetry-hook.sh"; do
+  if [ -f "$_th_try" ]; then _th_lib="$_th_try"; break; fi
+done
+if [ -n "$_th_lib" ]; then
+  . "$_th_lib"
+  telemetry_close_hook "$CEREM" "$PROJECT" "$LOG" || true
+fi
+
 # ---- T3 WORKLOAD CONTINUITY (warn-only, never fails ceremony) ----
 if [ -f "$PROJECT/scripts/workload-continuity.js" ] && command -v node >/dev/null 2>&1; then
   node "$PROJECT/scripts/workload-continuity.js" --project-root "$PROJECT" >>"$LOG" 2>&1 \
