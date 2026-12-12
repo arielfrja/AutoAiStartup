@@ -703,6 +703,25 @@ if [ -f "$PROJECT/scripts/workload-continuity.js" ] && command -v node >/dev/nul
     || echo "[workload] WARN workload-continuity failed (warn-only, ceremony continues)" >>"$LOG"
 fi
 
+# ---- TASK-C7-25 MERGE-ORCHESTRATOR CLOSE HOOK (warn-only, never fails ceremony) ----
+# Source the hook lib (sibling of this script, else project copy); it derives
+# tasks closed during this ceremony from the TASK_STATUS_UPDATED ledger since
+# ceremony_state.started_at (estimation-hook pattern), logs
+# `merge-orchestrator.js list --task <id>` per closed task, and — budget
+# guard permitting (run-marker deadline/reserve; absent marker = list-only)
+# — opens PRs unattended via `open --apply` for no-pr branches. Approval and
+# merge stay outside the ceremony (tech-lead approves async; SM invokes
+# orchestrator `merge` next ceremony or manually). Phase-3 only, after the
+# estimation/telemetry/workload hooks above. See lib/orchestrator-hook.sh.
+_oh_lib=""
+for _oh_try in "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/orchestrator-hook.sh" "$PROJECT/scripts/lib/orchestrator-hook.sh"; do
+  if [ -f "$_oh_try" ]; then _oh_lib="$_oh_try"; break; fi
+done
+if [ -n "$_oh_lib" ]; then
+  . "$_oh_lib"
+  orchestrator_close_hook "$CEREM" "$PROJECT" "$LOG" || true
+fi
+
 ctx_append "$LEADER" "**[ceremony closed]** Summary: ${CLOSE}"
 
 # ---- phase 3.5: QA GATE — record verdict; on FAIL delegate back to developer ----
