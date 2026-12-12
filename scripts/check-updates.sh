@@ -4,9 +4,16 @@
 #   (1) the installed CLI config (opencode, claude-code, generic) — local upstream, and
 #   (2) the canonical GitHub repository (master branch, via tagged RELEASES) — remote upstream.
 #
-# Usage: check-updates.sh <project_root> [--check|--apply]
+# Usage: check-updates.sh <project_root> [--check|--apply|--pr [--dry-run]]
 #   --check  (default) report differences + newest GitHub release without changing anything
 #   --apply  install/update local files AND apply any newer GitHub release (VERSION bumped)
+#   --pr     GitHub-instance mode (TASK-C7-31, specs §11.7): detect diffs, sync the whitelist
+#            into an isolated git worktree from committed HEAD on branch
+#            agentops/update-<version|date>, commit as dev-bot, push, open a PR and leave it
+#            OPEN for tech-lead approve -> devops merge. NEVER merges, never writes the
+#            instance tree directly. --dry-run prints the plan and changes nothing.
+#            Opt-in env: AUTOAI_UPDATE_PR=1 maps --check -> --pr --dry-run and
+#            --apply -> --pr (real). Default behavior (flag/env absent) is unchanged.
 #
 # GitHub release detection:
 #   - Repo: env AUTOAI_REPO (e.g. arielfrja/AutoAiStartup) OR derived from `git remote get-url origin`.
@@ -21,10 +28,22 @@
 #   - Exit 0 in every outcome (missing upstream / offline are not errors)
 set -u
 
-PROJECT="${1:?usage: check-updates.sh <project_root> [--check|--apply]}"
+PROJECT="${1:?usage: check-updates.sh <project_root> [--check|--apply|--pr [--dry-run]]}"
 MODE="${2:---check}"
+EXTRA="${3:-}"
 PROJECT="$(cd "$PROJECT" 2>/dev/null && pwd)" || { echo "project not found: $1" >&2; exit 1; }
-[ "$MODE" = "--check" ] || [ "$MODE" = "--apply" ] || { echo "unknown mode: $MODE (--check|--apply)" >&2; exit 2; }
+[ "$MODE" = "--check" ] || [ "$MODE" = "--apply" ] || [ "$MODE" = "--pr" ] || { echo "unknown mode: $MODE (--check|--apply|--pr)" >&2; exit 2; }
+[ -z "$EXTRA" ] || [ "$EXTRA" = "--dry-run" ] || { echo "unknown option: $EXTRA (only --dry-run, with --pr)" >&2; exit 2; }
+DRY_RUN=0; [ "$EXTRA" = "--dry-run" ] && DRY_RUN=1
+# Opt-in PR mode via env (TASK-C7-31): AUTOAI_UPDATE_PR=1 reinterprets the classic flags.
+# Unset (default) => behavior byte-identical to before.
+if [ "${AUTOAI_UPDATE_PR:-0}" = "1" ]; then
+  if [ "$MODE" = "--check" ]; then MODE="--pr"; DRY_RUN=1; fi
+  if [ "$MODE" = "--apply" ]; then MODE="--pr"; DRY_RUN=0; fi
+fi
+if [ "$DRY_RUN" = "1" ] && [ "$MODE" != "--pr" ]; then echo "--dry-run is only valid with --pr (or AUTOAI_UPDATE_PR=1)"; exit 2; fi
+# Sync target: instance tree for --check/--apply; isolated worktree for --pr (set later).
+TARGET="$PROJECT"
 
 UPDATED=0; MISSING=0; SAME=0
 REMOTE_TAG=""; REMOTE_REPO=""
@@ -100,7 +119,7 @@ sync_from_root() { # $1 = upstream root
       base="$(basename "$f")"
       known_agent "$base" || continue
       underscore="$(printf '%s' "$base" | tr '-' '_')"
-      sync_pair "$f" "$PROJECT/.agile_system/agents/$underscore" "agent"
+      sync_pair "$f" "$TARGET/.agile_system/agents/$underscore" "agent"
     done
   fi
 
@@ -110,7 +129,7 @@ sync_from_root() { # $1 = upstream root
       [ -e "$f" ] || continue
       base="$(basename "$f")"
       known_skill "$base" || continue
-      sync_pair "$f" "$PROJECT/.agile_system/skills/$base" "skill"
+      sync_pair "$f" "$TARGET/.agile_system/skills/$base" "skill"
     done
   fi
 
@@ -120,7 +139,7 @@ sync_from_root() { # $1 = upstream root
       [ -e "$f" ] || continue
       base="$(basename "$f")"
       known_command "$base" || continue
-      sync_pair "$f" "$PROJECT/commands/$base" "command"
+      sync_pair "$f" "$TARGET/commands/$base" "command"
     done
   fi
 
@@ -130,7 +149,7 @@ sync_from_root() { # $1 = upstream root
       [ -e "$f" ] || continue
       base="$(basename "$f")"
       known_script "$base" || continue
-      sync_pair "$f" "$PROJECT/scripts/$base" "script"
+      sync_pair "$f" "$TARGET/scripts/$base" "script"
     done
   fi
 
@@ -140,18 +159,18 @@ sync_from_root() { # $1 = upstream root
       [ -e "$f" ] || continue
       base="$(basename "$f")"
       known_template "$base" || continue
-      sync_pair "$f" "$PROJECT/templates/$base" "template"
+      sync_pair "$f" "$TARGET/templates/$base" "template"
     done
   fi
 
   # dashboard
   if [ -f "$ROOT/dashboard/index.html" ]; then
-    sync_pair "$ROOT/dashboard/index.html" "$PROJECT/dashboard/index.html" "dashboard"
+    sync_pair "$ROOT/dashboard/index.html" "$TARGET/dashboard/index.html" "dashboard"
   fi
 
   # version marker (release metadata, not project state)
   if [ -f "$ROOT/VERSION" ]; then
-    sync_pair "$ROOT/VERSION" "$PROJECT/VERSION" "version"
+    sync_pair "$ROOT/VERSION" "$TARGET/VERSION" "version"
   fi
 }
 
@@ -171,14 +190,22 @@ vercmp() {
 }
 
 # --- GitHub release check (master branch / tagged releases) ---
-remote_check() {
-  local REPO="${AUTOAI_REPO:-}"
-  if [ -z "$REPO" ] && command -v git >/dev/null 2>&1 && git -C "$PROJECT" remote get-url origin >/dev/null 2>&1; then
+# --- resolve canonical GitHub repo (AUTOAI_REPO env, else origin remote) ---
+REPO_RESOLVED=""
+resolve_repo() {
+  REPO_RESOLVED="${AUTOAI_REPO:-}"
+  if [ -z "$REPO_RESOLVED" ] && command -v git >/dev/null 2>&1 && git -C "$PROJECT" remote get-url origin >/dev/null 2>&1; then
     local url; url="$(git -C "$PROJECT" remote get-url origin)"
     case "$url" in
-      *github.com/*) REPO="$(printf '%s' "$url" | sed -E 's#.*github\.com[/:]([^/]+/[^/]+)(\.git)?$#\1#')" ;;
+      *github.com/*) REPO_RESOLVED="$(printf '%s' "$url" | sed -E 's#.*github\.com[/:]([^/]+/[^/]+)(\.git)?$#\1#')" ;;
     esac
   fi
+  printf '%s' "$REPO_RESOLVED"
+}
+
+remote_check() {
+  resolve_repo >/dev/null
+  local REPO="$REPO_RESOLVED"
   if [ -z "$REPO" ]; then
     echo "release: SKIPPED (no GitHub repo; set AUTOAI_REPO=owner/repo)"
     return 0
@@ -239,22 +266,193 @@ apply_release() {
     echo "release: EMPTY tarball"; rm -rf "$tmp"; return 0
   fi
   sync_from_root "$root"
-  printf '%s\n' "${REMOTE_TAG#v}" > "$PROJECT/VERSION"
+  printf '%s\n' "${REMOTE_TAG#v}" > "$TARGET/VERSION"
   echo "release applied: ${REMOTE_TAG#v} (VERSION bumped to ${REMOTE_TAG#v})"
   rm -rf "$tmp"
 }
 
+# --- local upstream root resolution (priority order §11.2; sets ROOT) ---
+ROOT=""
+resolve_upstream_root() {
+  ROOT=""
+  [ -n "${AUTOAI_ROOT:-}" ] && [ -d "$AUTOAI_ROOT" ] && ROOT="$AUTOAI_ROOT"
+  if [ -z "$ROOT" ] && [ -d "$HOME/.config/opencode" ]; then ROOT="$HOME/.config/opencode"; fi
+  if [ -z "$ROOT" ] && [ -d "$HOME/.auto-ai-startup" ]; then ROOT="$HOME/.auto-ai-startup"; fi
+  if [ -z "$ROOT" ] && [ -d "$PROJECT/.claude" ]; then ROOT="$PROJECT/.claude"; fi
+  if [ -z "$ROOT" ] && [ -d "$HOME/.claude" ]; then ROOT="$HOME/.claude"; fi
+}
+
+# --- PR mode (TASK-C7-31, specs §11.7) --------------------------------------
+# Identity choice: the update PR is AUTHORED as dev-agent[bot] (it proposes
+# framework file changes, exactly like code) so author != approver (tech-lead)
+# != merger (devops) holds under main-bot-gated. agentops is the *operator*
+# of the cadence, not the author — hence branch prefix agentops/update-* but
+# dev-bot commit/push identity. (Merge-orchestrator pushes as devops because
+# IT is devops-operated; here dev operates the sync.)
+resolve_push_token() { # echoes a token on stdout (never logged), or empty
+  if [ -n "${GH_TOKEN:-}" ]; then printf '%s' "$GH_TOKEN"; return 0; fi
+  if [ -n "${GITHUB_TOKEN:-}" ]; then printf '%s' "$GITHUB_TOKEN"; return 0; fi
+  local ssot="$PROJECT/.agile_system/github-project.json"
+  if [ -f "$PROJECT/scripts/github-app-token.js" ] && [ -f "$ssot" ] && command -v node >/dev/null 2>&1; then
+    node "$PROJECT/scripts/github-app-token.js" --agent dev-agent --live --config "$ssot" --repo "$REPO_RESOLVED" 2>/dev/null || true
+    return 0
+  fi
+  printf ''
+}
+
+pr_existing_open() { # echoes "PR #N branch ..." lines for open agentops/update-* PRs (REPO_RESOLVED required)
+  command -v gh >/dev/null 2>&1 || return 0
+  [ -n "$REPO_RESOLVED" ] || return 0
+  gh pr list --repo "$REPO_RESOLVED" --state open --json number,headRefName,title --limit 50 2>/dev/null \
+    | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{JSON.parse(s).filter(p=>(p.headRefName||'').startsWith('agentops/update-')).forEach(p=>console.log('PR #'+p.number+' '+p.headRefName+' — '+(p.title||'')))}catch(e){}})" 2>/dev/null || true
+}
+
+pr_mode_main() {
+  echo "mode: --pr$( [ "$DRY_RUN" = "1" ] && echo ' (dry-run)' )"
+  resolve_upstream_root
+  local cap bodyf; cap="$(mktemp)"; bodyf="$(mktemp)"
+  # detect pass (writes nothing): local upstream diff counts + release check
+  TARGET="$PROJECT"; APPLY=0
+  if [ -n "$ROOT" ]; then
+    sync_from_root "$ROOT" >"$cap" 2>&1; cat "$cap"
+  else
+    echo "upstream root: (none — no install found; set AUTOAI_ROOT or run ./install.sh)"
+    : >"$cap"
+  fi
+  remote_check
+  resolve_repo >/dev/null
+  local files; files="$(grep -E 'DIFFERS|MISSING' "$cap" 2>/dev/null | sed -E 's/^.*: ([^ ]+) (DIFFERS|MISSING).*$/\1/' | sed "s|^$PROJECT/||" | sort -u || true)"
+  local have_diffs=0
+  [ "$UPDATED" -gt 0 ] || [ "$MISSING" -gt 0 ] && have_diffs=1
+  [ -n "$REMOTE_TAG" ] && have_diffs=1
+  if [ "$have_diffs" = "0" ]; then
+    echo "pr-mode: up to date — no local diffs, no newer release; no branch/PR created"
+    rm -f "$cap" "$bodyf"; return 0
+  fi
+  local slug ver_label branch title src_label
+  if [ -n "$REMOTE_TAG" ]; then
+    ver_label="${REMOTE_TAG#v}"; slug="$ver_label"; src_label="GitHub release $REMOTE_REPO @ $REMOTE_TAG"
+  else
+    slug="$(date +%Y%m%d-%H%M)"; ver_label="$slug"; src_label="local upstream root: ${ROOT:-none}"
+  fi
+  branch="agentops/update-$slug"
+  title="chore(update): sync AutoAiStartup framework to $ver_label"
+  # PR body (also the dry-run plan draft)
+  {
+    echo "Automated framework update via \`scripts/check-updates.sh --pr\` (TASK-C7-31, specs §11.7)."
+    echo ""
+    echo "Source: $src_label"
+    echo ""
+    echo "Files changed (whitelist sync into isolated worktree):"
+    if [ -n "$files" ]; then printf '%s\n' "$files" | sed 's/^/- /'; fi
+    [ -n "$REMOTE_TAG" ] && echo "- VERSION (bumped to ${REMOTE_TAG#v}) + release-tarball whitelist files (see diff)"
+    echo ""
+    echo "State guarantee: \`.agile_system/*.json\` state, \`agent_workspaces/\`, \`docs/\`, \`experiments/\` untouched — the sync writes only inside an isolated worktree from committed HEAD; this branch lands via normal bot PR review (dev author -> tech-lead approve -> devops merge). This mode never merges."
+    echo ""
+    echo "Refs: none (automated update; no issue closes)"
+  } >"$bodyf"
+  # idempotency: yesterday's open update PR wins; never stack a second
+  local existing; existing="$(pr_existing_open)"
+  if [ -n "$existing" ]; then
+    echo "pr-mode: update PR already open — not stacking a second:"
+    echo "$existing"
+    rm -f "$cap" "$bodyf"; return 0
+  fi
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "pr-mode: DRY-RUN plan (nothing written/pushed):"
+    echo "  branch: $branch"
+    echo "  title:  $title"
+    echo "  repo:   ${REPO_RESOLVED:-<unresolved — set AUTOAI_REPO or origin>}"
+    echo "  body draft:"
+    sed 's/^/    /' "$bodyf"
+    rm -f "$cap" "$bodyf"; return 0
+  fi
+  if [ -z "$REPO_RESOLVED" ]; then
+    echo "pr-mode: diffs detected but no GitHub repo resolved (set AUTOAI_REPO or add origin) — plan only, no PR:"
+    echo "  branch: $branch"; echo "  title:  $title"; sed 's/^/    /' "$bodyf"
+    rm -f "$cap" "$bodyf"; return 0
+  fi
+  # isolated worktree from committed HEAD (agent-env isolation primitive:
+  # worktree-from-committed-base, dirty tree never included). Nested agent-env
+  # spawn is NOT used: its branch shape agent/<agent>/<task> + per-run mint +
+  # pool semaphore are wrong for an unattended cadence writing branch
+  # agentops/update-*; fallback plain branch in checkout documented §11.7.
+  local wtroot="${AUTOAI_UPDATE_WORKTREE_PARENT:-${TMPDIR:-/data/data/com.termux/files/usr/tmp}/autoai-update-pr}"
+  local wt="$wtroot/$slug" plain=0 orig_branch=""
+  mkdir -p "$wtroot" 2>/dev/null || true
+  rm -rf "$wt" 2>/dev/null || true
+  if ! git -C "$PROJECT" worktree add -b "$branch" "$wt" HEAD >/dev/null 2>&1; then
+    echo "pr-mode: git worktree unavailable — plain-branch fallback in checkout (documented §11.7)"
+    plain=1; wt="$PROJECT"
+    orig_branch="$(git -C "$PROJECT" branch --show-current 2>/dev/null || true)"
+    git -C "$PROJECT" checkout -b "$branch" >/dev/null 2>&1 || { echo "pr-mode: cannot create branch $branch — abort"; rm -f "$cap" "$bodyf"; return 1; }
+  fi
+  pr_cleanup_wt() {
+    if [ "$plain" = "0" ]; then
+      git -C "$PROJECT" worktree remove --force "$wt" >/dev/null 2>&1 || true
+      rm -rf "$wt" 2>/dev/null || true
+    else
+      [ -n "$orig_branch" ] && git -C "$PROJECT" checkout -q "$orig_branch" >/dev/null 2>&1 || true
+    fi
+  }
+  # sync the whitelist into the worktree only (+ release tarball when newer)
+  TARGET="$wt"; APPLY=1
+  [ -n "$ROOT" ] && sync_from_root "$ROOT" >/dev/null 2>&1
+  if [ -n "$REMOTE_TAG" ]; then apply_release; fi
+  # safety assert: only whitelisted paths may be dirty in the worktree
+  local changed bad
+  changed="$(git -C "$wt" status --porcelain 2>/dev/null | sed 's/^...//' | sort -u)"
+  bad="$(printf '%s\n' "$changed" | grep -vE '^(\.agile_system/agents/|\.agile_system/skills/|commands/|scripts/|templates/|dashboard/|VERSION$)' || true)"
+  if [ -n "$bad" ]; then
+    echo "pr-mode: ABORT — non-whitelist changes refused:"; echo "$bad"
+    pr_cleanup_wt; rm -f "$cap" "$bodyf"; return 1
+  fi
+  if [ -z "$changed" ]; then
+    echo "pr-mode: sync produced no changes in worktree — up to date; no PR"
+    pr_cleanup_wt; rm -f "$cap" "$bodyf"; return 0
+  fi
+  git -C "$wt" add -A >/dev/null 2>&1
+  local an="${GIT_AUTHOR_NAME:-autoai-dev-agent}" ae="${GIT_AUTHOR_EMAIL:-6165504+autoai-dev-agent[bot]@users.noreply.github.com}"
+  GIT_AUTHOR_NAME="$an" GIT_AUTHOR_EMAIL="$ae" GIT_COMMITTER_NAME="$an" GIT_COMMITTER_EMAIL="$ae" \
+    git -C "$wt" commit -q -m "$title" -m "Automated update PR (check-updates.sh --pr, TASK-C7-31). Source: $src_label. State untouched guarantee: specs §11.7." \
+    || { echo "pr-mode: commit failed — abort"; pr_cleanup_wt; rm -f "$cap" "$bodyf"; return 1; }
+  echo "pr-mode: committed on $branch ($(printf '%s\n' "$changed" | wc -l | tr -d ' ') files)"
+  # push (dev-bot token when mintable; ambient credentials otherwise)
+  local tok; tok="$(resolve_push_token)"
+  if [ -n "$tok" ]; then
+    GIT_TERMINAL_PROMPT=0 git -C "$wt" -c credential.helper="!f() { echo username=x-access-token; echo \"password=$tok\"; }; f" push -q -u origin "$branch" 2>/dev/null \
+      || { echo "pr-mode: push failed (token) — abort"; unset tok; pr_cleanup_wt; rm -f "$cap" "$bodyf"; return 1; }
+  else
+    git -C "$wt" push -q -u origin "$branch" 2>/dev/null \
+      || { echo "pr-mode: push failed (no token/credentials) — abort"; pr_cleanup_wt; rm -f "$cap" "$bodyf"; return 1; }
+  fi
+  local base; base="$(git -C "$PROJECT" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+  [ -n "$base" ] || base=main
+  local url rc=0
+  if [ -n "$tok" ] && [ -z "${GH_TOKEN:-}" ]; then
+    url="$(GH_TOKEN="$tok" gh pr create --repo "$REPO_RESOLVED" --base "$base" --head "$branch" --title "$title" --body-file "$bodyf" 2>&1)" || rc=1
+  else
+    url="$(gh pr create --repo "$REPO_RESOLVED" --base "$base" --head "$branch" --title "$title" --body-file "$bodyf" 2>&1)" || rc=1
+  fi
+  unset tok
+  pr_cleanup_wt
+  rm -f "$cap" "$bodyf"
+  if [ "$rc" != "0" ]; then
+    echo "pr-mode: branch $branch pushed but PR create FAILED: $url"
+    return 1
+  fi
+  echo "pr-mode: PR opened (left OPEN for tech-lead review): $url"
+  echo "summary: mode=--pr branch=$branch pr=$url"
+  return 0
+}
+
 # ================= main =================
 APPLY=0; [ "$MODE" = "--apply" ] && APPLY=1
+if [ "$MODE" = "--pr" ]; then pr_mode_main; exit $?; fi
 echo "mode: $MODE"
 
 # 1. local upstream (installed CLI config)
-ROOT=""
-[ -n "${AUTOAI_ROOT:-}" ] && [ -d "$AUTOAI_ROOT" ] && ROOT="$AUTOAI_ROOT"
-if [ -z "$ROOT" ] && [ -d "$HOME/.config/opencode" ]; then ROOT="$HOME/.config/opencode"; fi
-if [ -z "$ROOT" ] && [ -d "$HOME/.auto-ai-startup" ]; then ROOT="$HOME/.auto-ai-startup"; fi
-if [ -z "$ROOT" ] && [ -d "$PROJECT/.claude" ]; then ROOT="$PROJECT/.claude"; fi
-if [ -z "$ROOT" ] && [ -d "$HOME/.claude" ]; then ROOT="$HOME/.claude"; fi
+resolve_upstream_root
 if [ -n "$ROOT" ]; then
   sync_from_root "$ROOT"
 else

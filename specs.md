@@ -907,6 +907,56 @@ release. `scripts/check-updates.sh` performs:
 
 Crash/network safety: any download/extract failure leaves local files untouched and exits 0.
 
+### 11.7 PR mode for GitHub instances (`--pr`, TASK-C7-31)
+
+On instances whose `main` is protected by the bot-gated ruleset, direct `--apply` writes bypass
+review (2026-12 incident: a stale installed upstream regressed 6 tracked files via direct
+`--apply`). **GitHub instances SHOULD use PR mode** for framework updates:
+
+```bash
+bash scripts/check-updates.sh <project_root> --pr [--dry-run]
+AUTOAI_UPDATE_PR=1   # opt-in env: --check => --pr --dry-run, --apply => --pr (real)
+```
+
+Flow (detect → worktree → branch → PR; **never merges**):
+
+1. **Detect** with the exact `--check` logic (local upstream §11.2 + release check §11.6).
+   No diffs and no newer release ⇒ `up to date`, exit 0, no branch/PR. Offline/missing
+   upstream ⇒ exit 0 no-op, as today.
+2. **Idempotency:** if an open PR whose head branch starts `agentops/update-` exists, report
+   it and exit 0 — never stack a second update PR.
+3. **Isolated worktree:** `git worktree add -b agentops/update-<version|YYYYMMDD-HHMM>` from
+   committed `HEAD` (the agent-env isolation primitive: worktree-from-committed-base, dirty
+   tree never included). A nested `agent-env.sh run` spawn is deliberately NOT used: its
+   branch shape `agent/<agent>/<task>`, per-run token mint, and pool semaphore are wrong for
+   an unattended cadence writing operator branches. If `git worktree` is unavailable, a
+   documented plain-branch fallback in the checkout is used (original branch restored after).
+4. **Sync** applies ONLY the §11.3 whitelist into the worktree (release-tarball path included; `VERSION` bumped in the worktree on release-apply). A post-sync status assert
+   refuses to commit/push if any non-whitelist path changed. State files
+   (`.agile_system/*.json` state, workspaces, `docs/`, `experiments/`) are never written.
+5. **Commit + push as `dev-agent[bot]`** (push token minted in-process via
+   `scripts/github-app-token.js --agent dev-agent`, else ambient `GH_TOKEN`/credentials).
+   Identity rationale: the update PR *proposes framework changes*, so — exactly like code —
+   its author is dev-bot, keeping author ≠ approver (tech-lead) ≠ merger (devops) under
+   `main-bot-gated`. `agentops` originates/operates the cadence (hence the branch prefix)
+   but does not author PRs. (The merge orchestrator pushes as devops because IT is
+   devops-operated; here dev operates the sync.)
+6. **Open PR** titled `chore(update): sync AutoAiStartup framework to <version>` with the diff
+   file list, source upstream, and the state-untouched guarantee; left **OPEN** for the
+   normal tech-lead approve → devops merge chain. `--pr --dry-run` prints this plan (branch,
+   title, body draft) and writes/pushes nothing.
+
+**Cadence migration note (CEO decision, NOT changed by TASK-C7-31):** job 3004 still runs
+`check-updates.sh --apply`. Recommendation: once a GitHub instances' direct-write incident
+argues for it, switch 3004 to `AUTOAI_UPDATE_PR=1` / `--pr` so daily updates land as reviewed
+PRs; non-GitHub instances keep `--apply`.
+
+**VERSION-drift finding (2026-12-12):** canonical `VERSION` read `0.2.0` while the latest tag
+is `v0.4.0` (and `package.json` already `0.4.0`). Because release detection prefers `VERSION`
+as the local version, the drift made the canonical repo perpetually report its own release as
+"newer". Fixed by bumping `VERSION` to `0.4.0` in the same change — the marker must equal the
+latest tag for the repo's own checks to be consistent.
+
 ---
 
 ## 12. Modern Tooling Integration (Revival — decided target architecture)

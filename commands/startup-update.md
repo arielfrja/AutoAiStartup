@@ -14,6 +14,14 @@ from the installed CLI configuration into this project's `.agile_system/`, `comm
 ```bash
 bash ${PLUGIN_ROOT}/scripts/check-updates.sh "$(pwd)" --check   # report only
 bash ${PLUGIN_ROOT}/scripts/check-updates.sh "$(pwd)" --apply   # install/update
+bash ${PLUGIN_ROOT}/scripts/check-updates.sh "$(pwd)" --pr --dry-run  # GitHub instances: show update-PR plan
+bash ${PLUGIN_ROOT}/scripts/check-updates.sh "$(pwd)" --pr           # GitHub instances: open update PR (reviewed, never direct-write)
+```
+
+**PR mode (`--pr`, specs §11.7):** GitHub-ruleset instances should land framework updates as
+bot PRs (dev author → tech-lead approve → devops merge) instead of direct `--apply` tree
+writes. Opt-in via flag or `AUTOAI_UPDATE_PR=1` (`--check`⇒`--pr --dry-run`,
+`--apply`⇒`--pr`). Default behavior is unchanged.
 ```
 
 Or run this command with no arguments — it applies updates:
