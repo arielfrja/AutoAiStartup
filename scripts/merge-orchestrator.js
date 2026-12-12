@@ -60,18 +60,35 @@ function splitSections(md) {
 
 // Append-only section union: sections added on branch (vs base) append to main;
 // same-heading divergent edits on both sides vs base → conflict (report, don't resolve).
+// Occurrence-indexed sections: duplicate headings (observed live Ceremony
+// Digest duplicates) key as heading#0, heading#1, ... so unions never drop one.
+function splitSectionsOccurrence(md) {
+  const out = new Map();
+  const counts = new Map();
+  for (const part of String(md || '').split(/\n(?=## )/)) {
+    const m = part.match(/^## ([^\n]+)/);
+    const heading = m ? m[1].trim() : '';
+    const n = counts.get(heading) || 0;
+    counts.set(heading, n + 1);
+    out.set(`${heading}#${n}`, { heading, content: part.replace(/\n+$/, '') });
+  }
+  return out;
+}
+
 function mergeRamSections(base, main, branch) {
-  const b = splitSections(base), m = splitSections(main), br = splitSections(branch);
+  const b = splitSectionsOccurrence(base), m = splitSectionsOccurrence(main), br = splitSectionsOccurrence(branch);
   const appended = [];
   const conflicts = [];
   let merged = String(main || '').replace(/\n+$/, '');
-  for (const [heading, content] of br.entries()) {
+  for (const [key, sec] of br.entries()) {
+    const { heading, content } = sec;
     if (heading === '') continue;
-    if (!m.has(heading)) { appended.push(heading); merged += `\n\n${content}`; continue; }
-    if (m.get(heading) === content) continue;
-    if (b.get(heading) === m.get(heading)) { /* branch-only edit under same heading: replace */ 
-      merged = merged.replace(m.get(heading), content);
-    } else if (b.get(heading) === content) { /* main-only edit: keep main */ }
+    if (!m.has(key)) { appended.push(heading); merged += `\n\n${content}`; continue; }
+    if (m.get(key).content === content) continue;
+    if (b.get(key) && b.get(key).content === m.get(key).content) {
+      merged = merged.replace(m.get(key).content, content);
+    } else if (b.get(key) && b.get(key).content === content) { /* main-only edit: keep */ }
+    else if (!b.has(key)) { appended.push(heading); merged += `\n\n${content}`; }
     else conflicts.push(heading);
   }
   return { conflict: conflicts.length > 0, conflicts, appended, merged: conflicts.length ? null : merged + '\n' };
@@ -134,16 +151,98 @@ function showFile(root, rev, p) {
   return r.ok ? r.out : null;
 }
 
+function isRamContextPath(p) {
+  return /^\.agile_system\/agent_workspaces\/[^/]+\/context\.md$/.test(p);
+}
+
+function showFileOrEmpty(root, rev, p) {
+  const v = showFile(root, rev, p);
+  return v === null ? '' : v;
+}
+
+function hybridRamPlan(root, baseRef, branch) {
+  const mbRes = gitTry(['merge-base', baseRef, branch], { cwd: root });
+  const mb = mbRes.ok ? mbRes.out.trim() : baseRef;
+  const changedRes = gitTry(['diff', '--name-only', mb, branch], { cwd: root });
+  const files = (changedRes.ok ? changedRes.out.split('\n').map(x => x.trim()).filter(Boolean) : [])
+    .filter(isRamContextPath);
+  const plan = { files: [], conflict: false, conflicts: [] };
+  const tmpRoot = fs.mkdtempSync(path.join(root, '.agile_system', '.orch-ram-'));
+  try {
+    for (const rel of files) {
+      const baseC = showFileOrEmpty(root, mb, rel);
+      const mainC = showFileOrEmpty(root, baseRef, rel);
+      const branchC = showFileOrEmpty(root, branch, rel);
+      if (branchC === baseC) { plan.files.push({ path: rel, action: 'keep-main', content: mainC }); continue; }
+      if (mainC === baseC) { plan.files.push({ path: rel, action: 'take-branch', content: branchC }); continue; }
+      const fp = n => path.join(tmpRoot, n);
+      fs.writeFileSync(fp('main.md'), mainC);
+      fs.writeFileSync(fp('base.md'), baseC);
+      fs.writeFileSync(fp('branch.md'), branchC);
+      let mfStatus = 0;
+      try { execFileSync('git', ['merge-file', fp('main.md'), fp('base.md'), fp('branch.md')], { encoding: 'utf8' }); }
+      catch (e) { mfStatus = e.status || 1; }
+      const mfText = fs.readFileSync(fp('main.md'), 'utf8');
+      const hasMarkers = /^<<<<<<< /m.test(mfText);
+      if (mfStatus === 0 && !hasMarkers) {
+        plan.files.push({ path: rel, action: 'merge-file', content: mfText }); continue;
+      }
+      const u = mergeRamSections(baseC, mainC, branchC);
+      if (!u.conflict) { plan.files.push({ path: rel, action: 'section-union', content: u.merged }); continue; }
+      const digestOnly = u.conflicts.every(h => h.startsWith('Ceremony Digest'));
+      if (digestOnly) {
+        let merged = mainC.replace(/\n+$/, '');
+        for (const sec of splitSectionsOccurrence(branchC).values()) {
+          if (sec.heading === '' || !sec.heading.startsWith('Ceremony Digest')) continue;
+          if (!merged.includes(sec.content)) merged += `\n\n${sec.content}`;
+        }
+        plan.files.push({ path: rel, action: 'digest-union', content: merged + '\n' }); continue;
+      }
+      plan.conflict = true;
+      plan.conflicts.push(`${rel} (${u.conflicts.join(',')})`);
+      plan.files.push({ path: rel, action: 'conflict', content: null });
+    }
+  } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+  return plan;
+}
+
 function ramInfo(root, base, branch, agent) {
   const rel = `.agile_system/agent_workspaces/${agent.replace(/-/g, '_')}/context.md`;
-  const b = showFile(root, branch, rel);
-  if (b === null) return { status: 'none' };
-  const baseC = showFile(root, base, rel) || '';
-  const mainC = showFile(root, base, rel) || '';
-  if (b === baseC) return { status: 'none' };
-  const merged = mergeRamSections(baseC, mainC, b);
-  if (merged.conflict) return { status: 'conflict', conflicts: merged.conflicts };
-  return { status: merged.appended.length ? 'union-available' : 'branch-only', appended: merged.appended };
+  const plan = hybridRamPlan(root, base, branch);
+  const mine = plan.files.find(f => f.path === rel);
+  if (!mine) return { status: 'none' };
+  if (mine.action === 'conflict') return { status: 'conflict', conflicts: plan.conflicts };
+  if (mine.action === 'take-branch') return { status: 'branch-only' };
+  return { status: 'union-available', action: mine.action };
+}
+
+function applyUnionCommit(root, branch, taskId, plan) {
+  const toWrite = plan.files.filter(f => ['merge-file', 'section-union', 'digest-union'].includes(f.action) && f.content !== null && f.content !== showFileOrEmpty(root, branch, f.path));
+  if (!toWrite.length) return null;
+  for (const f of toWrite) {
+    if (/^<<<<<<< /m.test(f.content)) throw new Error(`conflict markers in union result for ${f.path} — refusing commit`);
+  }
+  const tip = git(['log', '-1', '--format=%an%x00%ae', branch], { cwd: root }).split('\x00');
+  const wtDir = fs.mkdtempSync(path.join(root, '.agile_system', '.orch-wt-'));
+  try {
+    git(['worktree', 'add', '--detach', wtDir, branch], { cwd: root });
+    for (const f of toWrite) {
+      const dest = path.join(wtDir, f.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, f.content);
+    }
+    git(['add', '--', ...toWrite.map(f => f.path)], { cwd: wtDir });
+    const env = {
+      GIT_AUTHOR_NAME: tip[0], GIT_AUTHOR_EMAIL: tip[1],
+      GIT_COMMITTER_NAME: 'autoai-devops-agent', GIT_COMMITTER_EMAIL: '6165633+autoai-devops-agent[bot]@users.noreply.github.com'
+    };
+    git(['commit', '-m', `orchestrator: RAM union-merge for ${taskId} (hybrid c/a/b)`], { cwd: wtDir, env });
+    const sha = git(['rev-parse', 'HEAD'], { cwd: wtDir });
+    git(['update-ref', `refs/heads/${branch}`, sha], { cwd: root });
+    return sha;
+  } finally {
+    try { git(['worktree', 'remove', '--force', wtDir], { cwd: root }); } catch { fs.rmSync(wtDir, { recursive: true, force: true }); }
+  }
 }
 
 function prForBranch(ghBin, repo, branch, token) {
@@ -269,13 +368,22 @@ function main(argv) {
         console.error(`[open] STOP blocked ${r.branch} reason=${r.reason || 'blocked'} — remaining branches untouched`);
         return 1;
       }
-      // no-pr: push + create
+      // no-pr: RAM hybrid plan -> union commit (if needed) -> push + create
       try {
+        const plan = hybridRamPlan(root, opts.base, r.branch);
+        if (plan.conflict) {
+          console.error(`[open] STOP blocked ${r.branch} reason=ram-conflict(${plan.conflicts.join(';')}) — remaining branches untouched`);
+          return 1;
+        }
+        const unionSha = applyUnionCommit(root, r.branch, r.taskId, plan);
+        if (unionSha) console.log(`[open] ${r.branch} RAM union commit ${unionSha.slice(0, 8)} (hybrid c/a/b)`);
         pushBranch(root, r.branch, token);
         const issue = findTaskIssue(opts.ghBin, repo, r.taskId, token);
+        if (opts.task && !issue) console.log(`[open] note: no issue resolved for ${r.taskId} — omitting Closes# line (never fabricated)`);
         const body = [
           `Merge-orchestrator PR for \`${r.taskId}\` (work branch \`agent/${r.agent}/${r.taskId}\`, ${r.ahead} commit(s) ahead of ${opts.base}).`,
           issue ? `Task issue: #${issue.number} ${issue.url}` : `Task: ${r.taskId}`,
+          ...(opts.task && issue ? [`Closes #${issue.number}`] : []),
           `RAM classification: ${r.ram}. Awaiting tech-lead bot approval before merge (main-bot-gated ruleset).`,
           '', '— devops-agent (merge orchestrator) · AutoAiStartup'
         ].join('\n');
@@ -319,4 +427,4 @@ if (require.main === module) {
   catch (e) { console.error(`[orch] ERROR: ${String(e.message || e).slice(0, 300)}`); process.exit(1); }
 }
 
-module.exports = { parseBranch, splitSections, mergeRamSections, classifyBranch, discoverBranches, buildRows };
+module.exports = { parseBranch, splitSections, splitSectionsOccurrence, mergeRamSections, classifyBranch, discoverBranches, buildRows, hybridRamPlan, applyUnionCommit, isRamContextPath };

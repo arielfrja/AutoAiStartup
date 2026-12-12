@@ -6,7 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { parseBranch, mergeRamSections, classifyBranch } = require('../merge-orchestrator.js');
+const { parseBranch, mergeRamSections, classifyBranch, hybridRamPlan, splitSectionsOccurrence } = require('../merge-orchestrator.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 let pass = 0;
@@ -40,14 +40,14 @@ try {
   fs.mkdirSync(path.join(seed, '.agile_system', 'agent_workspaces', 'qa_agent'), { recursive: true });
   git(seed, 'init', '-b', 'main');
   fs.writeFileSync(path.join(seed, 'README.md'), 'line1\n');
-  fs.writeFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md'), '# RAM\n\n## Notes\nbase note\n');
+  fs.writeFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md'), '# RAM\n\n## Notes\nbase note\n\n## Working Variables\nbase vars\n\n## Immediate Next Action\nbase next\n');
   fs.writeFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'qa_agent', 'context.md'), '# RAM\n\n## Notes\nbase note\n');
   git(seed, 'add', '-A'); git(seed, 'commit', '-m', 'base');
   git(seed, 'remote', 'add', 'origin', bare); git(seed, 'push', '-u', 'origin', 'main');
   // TASK-A clean branch + RAM append
   git(seed, 'checkout', '-b', 'agent/dev-agent/TASK-A');
   fs.writeFileSync(path.join(seed, 'a.txt'), 'a\n');
-  fs.appendFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md'), '\n## Lessons A\nbranch lesson\n');
+  fs.appendFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md'), '\n## Ceremony Digest (micro_sync TASK-A)\nbranch lesson\n');
   git(seed, 'add', '-A'); git(seed, 'commit', '-m', 'task A');
   // TASK-C merged into main
   git(seed, 'checkout', 'main');
@@ -55,8 +55,10 @@ try {
   fs.writeFileSync(path.join(seed, 'c.txt'), 'c\n'); git(seed, 'add', '-A'); git(seed, 'commit', '-m', 'task C');
   git(seed, 'checkout', 'main'); git(seed, 'merge', '--no-edit', 'agent/dev-agent/TASK-C');
   // main RAM append (after TASK-A branched)
-  fs.appendFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md'), '\n## Lessons Main\nmain lesson\n');
+  fs.appendFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md'), '\n## Ceremony Digest (micro_sync MAIN)\nmain lesson\n');
   fs.writeFileSync(path.join(seed, 'README.md'), 'line1-main\n');
+  { const dc = path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md');
+    fs.writeFileSync(dc, fs.readFileSync(dc, 'utf8').replace('base next', 'main next action')); }
   fs.writeFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'qa_agent', 'context.md'), '# RAM\n\n## Notes\nmain edit\n');
   git(seed, 'commit', '-am', 'main opposing edits'); git(seed, 'push', 'origin', 'main');
   // TASK-B conflict branch from original base (same README line + RAM heading)
@@ -64,13 +66,19 @@ try {
   fs.writeFileSync(path.join(seed, 'README.md'), 'conflict-branch\n');
   fs.writeFileSync(path.join(seed, '.agile_system', 'agent_workspaces', 'qa_agent', 'context.md'), '# RAM\n\n## Notes\nbranch edit\n');
   git(seed, 'add', '-A'); git(seed, 'commit', '-m', 'task B conflict');
+  // TASK-E: disjoint canonical edit (Working Variables) vs main's Immediate edit -> merge-file clean
+  git(seed, 'checkout', '-b', 'agent/dev-agent/TASK-E', git(seed, 'rev-list', '--max-parents=0', 'main'));
+  { const dc = path.join(seed, '.agile_system', 'agent_workspaces', 'dev_agent', 'context.md');
+    fs.writeFileSync(dc, fs.readFileSync(dc, 'utf8').replace('base vars', 'branch vars')); }
+  git(seed, 'add', '-A'); git(seed, 'commit', '-m', 'task E canonical edit');
+  git(seed, 'checkout', 'main');
   // TASK-D clean branch after B
   git(seed, 'checkout', '-b', 'agent/qa-agent/TASK-D', 'main');
   fs.writeFileSync(path.join(seed, 'd.txt'), 'd\n'); git(seed, 'add', '-A'); git(seed, 'commit', '-m', 'task D');
   git(seed, 'checkout', 'main');
 
   // fixture project = seed (has origin bare + branches)
-  fs.writeFileSync(path.join(seed, '.agile_system', 'board.json'), JSON.stringify({ tasks: ['TASK-A', 'TASK-B', 'TASK-C', 'TASK-D'].map(id => ({ id, state: 'CLOSED' })) }));
+  fs.writeFileSync(path.join(seed, '.agile_system', 'board.json'), JSON.stringify({ tasks: ['TASK-A', 'TASK-B', 'TASK-C', 'TASK-D', 'TASK-E'].map(id => ({ id, state: 'CLOSED' })) }));
   // stub gh
   const stubDir = path.join(tmp, 'stub'); fs.mkdirSync(stubDir);
   const stub = path.join(stubDir, 'gh-stub.js');
@@ -114,6 +122,7 @@ if(args[0]==='issue' && args[1]==='list'){
 }
 console.log('stub-unhandled'); process.exit(0);
 `);
+  fs.chmodSync(stub, 0o755);
   fs.chmodSync(stub, 0o755);
   fs.writeFileSync(path.join(stubDir, 'prs.json'), JSON.stringify({
     'agent/dev-agent/TASK-C': { number: 55, state: 'MERGED', reviewDecision: 'APPROVED', head: 'agent/dev-agent/TASK-C', url: 'https://github.com/fixture/repo/pull/55', mergedBy: { login: 'autoai-devops-agent[bot]' } }
@@ -161,6 +170,33 @@ console.log('stub-unhandled'); process.exit(0);
   ok('merge APPROVED: succeeds', mergedRun.code === 0 && calls().includes('pr merge'));
   const prsAfter = JSON.parse(fs.readFileSync(prsPath, 'utf8'));
   ok('stub PR state MERGED by devops bot', prsAfter['agent/dev-agent/TASK-A'].state === 'MERGED');
+
+console.log('[3] hybrid RAM plan (c/a/b/d) direct + union commit on TASK-A');
+{
+  const planE = hybridRamPlan(seed, 'main', 'agent/dev-agent/TASK-E');
+  const fE = planE.files.find(f => f.path.endsWith('dev_agent/context.md'));
+  ok('(a) disjoint canonical edits merge clean via merge-file', fE && fE.action === 'merge-file' && fE.content.includes('branch vars') && fE.content.includes('main next action'));
+  const planA = hybridRamPlan(seed, 'main', 'agent/dev-agent/TASK-A');
+  const fA = planA.files.find(f => f.path.endsWith('dev_agent/context.md'));
+  ok('(b) digest appends union (both lessons present)', !planA.conflict && fA && fA.content.includes('branch lesson') && fA.content.includes('main lesson'));
+  const dup = mergeRamSections('# R\n\n## Ceremony Digest (x)\none\n', '# R\n\n## Ceremony Digest (x)\none\n\n## Ceremony Digest (x)\ntwo\n', '# R\n\n## Ceremony Digest (x)\none\n\n## Ceremony Digest (x)\nthree\n');
+  ok('occurrence-indexed duplicate digest headings preserved', !dup.conflict && dup.merged.includes('two') && dup.merged.includes('three'));
+}
+console.log('[4] union commit pushed on TASK-A branch (bare origin)');
+{
+  const bareFile = execFileSync('git', ['--git-dir', bare, 'show', 'agent/dev-agent/TASK-A:.agile_system/agent_workspaces/dev_agent/context.md'], { encoding: 'utf8' });
+  ok('bare TASK-A RAM contains both digest lessons', bareFile.includes('branch lesson') && bareFile.includes('main lesson'));
+  const logLine = execFileSync('git', ['--git-dir', bare, 'log', '-1', '--format=%an|%ae|%cn|%ce|%s', 'agent/dev-agent/TASK-A'], { encoding: 'utf8' }).trim();
+  ok('union commit: author=branch tip author, committer=devops bot, msg=RAM union-merge', logLine.includes('f@fixture.invalid') && logLine.includes('autoai-devops-agent[bot]@users.noreply.github.com') && logLine.includes('RAM union-merge for TASK-A'));
+}
+console.log('[5] Closes# template with --task');
+{
+  const before = (calls().match(/pr create/g) || []).length;
+  const r = run(['open', '--apply', '--task', 'TASK-D'], { AUTOAI_ORCH_APPLY: '1' });
+  ok('open --task TASK-D creates PR with Closes #900 line', r.code === 0 && calls().includes('Closes #900'));
+  ok('no duplicate creates beyond TASK-D', (calls().match(/pr create/g) || []).length === before + 1);
+}
+
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 console.log(`\nRESULT: PASS=${pass} FAIL=0`);
