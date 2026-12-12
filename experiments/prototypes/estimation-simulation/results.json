@@ -1,0 +1,1014 @@
+{
+  "schema_version": 1,
+  "task": "TASK-C7-04",
+  "title": "Estimation activation simulation: synthetic samples through calibration engine",
+  "engine": {
+    "path": "src/engine/estimation-calibration.js",
+    "min_samples": 3,
+    "clamp": [
+      0.25,
+      4
+    ],
+    "note": "computeCalibration/factorFor/factorForRecord/adjustedEstimate used as-is; no reimplementation"
+  },
+  "distribution": {
+    "source": "--board board.json",
+    "task_count": 50,
+    "type_counts": {
+      "bug": 4,
+      "feature": 7,
+      "documentation": 1,
+      "devops": 1,
+      "task": 35,
+      "epic": 2
+    },
+    "agent_counts": {
+      "sm-agent": 4,
+      "ux-agent": 1,
+      "po-agent": 4,
+      "dev-agent": 11,
+      "devops-agent": 7,
+      "qa-agent": 2,
+      "ceo-agent": 2,
+      "tech-lead-agent": 9,
+      "agentops-agent": 4,
+      "cso-agent": 1,
+      "chief-scientist-agent": 1,
+      "research-scientist-agent": 1,
+      "security-agent": 3
+    },
+    "estimate_h_counts": {
+      "1": 2,
+      "2": 6,
+      "3": 11,
+      "4": 6,
+      "5": 1,
+      "6": 1,
+      "0.5": 4
+    }
+  },
+  "scenario": {
+    "type_factor": {
+      "task": 1.3,
+      "feature": 1.8,
+      "bug": 0.7,
+      "epic": 2.2,
+      "documentation": 0.9,
+      "devops": 1.2
+    },
+    "agent_factor": {
+      "dev-agent": 1.1,
+      "tech-lead-agent": 0.9,
+      "devops-agent": 1,
+      "sm-agent": 0.8,
+      "po-agent": 0.85,
+      "agentops-agent": 1,
+      "security-agent": 1.2,
+      "qa-agent": 0.75,
+      "ceo-agent": 0.7,
+      "ux-agent": 1.25,
+      "cso-agent": 1.15,
+      "chief-scientist-agent": 1.4,
+      "research-scientist-agent": 1.35
+    },
+    "exact_true_factor": "type_factor * agent_factor",
+    "population_targets": {
+      "by_type": {
+        "bug": 0.675,
+        "devops": 1.1571,
+        "documentation": 0.8678,
+        "epic": 2.1213,
+        "feature": 1.7356,
+        "task": 1.2535
+      },
+      "by_agent": {
+        "agentops-agent": 1.2697,
+        "ceo-agent": 0.8888,
+        "chief-scientist-agent": 1.7776,
+        "cso-agent": 1.4601,
+        "dev-agent": 1.3967,
+        "devops-agent": 1.2697,
+        "po-agent": 1.0792,
+        "qa-agent": 0.9523,
+        "research-scientist-agent": 1.7141,
+        "security-agent": 1.5236,
+        "sm-agent": 1.0157,
+        "tech-lead-agent": 1.1427,
+        "ux-agent": 1.5871
+      },
+      "global": 1.2243
+    },
+    "harmonics": {
+      "h_type": 1.2697,
+      "h_agent": 0.9642
+    }
+  },
+  "sweep": {
+    "n_values": [
+      0,
+      3,
+      6,
+      12,
+      24,
+      48,
+      96,
+      192
+    ],
+    "sigmas": [
+      0.3,
+      0.6
+    ],
+    "seeds_per_sigma": 20,
+    "base_seed": 20261212,
+    "max_n": 192,
+    "noise": "lognormal exp(N(-sigma^2/2, sigma)) (mean 1); estimate_h = actual_h / true_factor * noise",
+    "adjusted_within_25pct": "in-sample: adjustedEstimate(estimate_h) within +/-25% of the same sample actual_h",
+    "factor_error_pct": "median |engine_factor - population_target| / population_target * 100 over active keys, pooled over seeds"
+  },
+  "burn_in_first_N": {
+    "sigma_0.3": {
+      "any_factor_global_active_all_seeds": 3,
+      "by_type_active_frac_ge_50pct": 96,
+      "by_agent_active_frac_ge_50pct": 48,
+      "exact_active_frac_ge_50pct_all_pairs": null,
+      "exact_coverage_ge_50pct": 48,
+      "exact_coverage_ge_90pct": null,
+      "any_factor_coverage_ge_90pct": 3
+    },
+    "sigma_0.6": {
+      "any_factor_global_active_all_seeds": 3,
+      "by_type_active_frac_ge_50pct": 96,
+      "by_agent_active_frac_ge_50pct": 48,
+      "exact_active_frac_ge_50pct_all_pairs": null,
+      "exact_coverage_ge_50pct": 48,
+      "exact_coverage_ge_90pct": null,
+      "any_factor_coverage_ge_90pct": 3
+    }
+  },
+  "cells": [
+    {
+      "sigma": 0.3,
+      "N": 0,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 0,
+        "by_type": 0,
+        "by_agent": 0,
+        "exact": 0
+      },
+      "coverage_frac": {
+        "exact": null,
+        "exact_or_type": null,
+        "exact_or_agent": null,
+        "any_factor": null
+      },
+      "fallback_source_share": {
+        "exact": null,
+        "type": null,
+        "agent": null,
+        "global": null,
+        "none": null
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "type": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "agent": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "global": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": null,
+      "raw_within_25pct": null,
+      "samples_total": 0
+    },
+    {
+      "sigma": 0.3,
+      "N": 3,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.0667,
+        "by_agent": 0,
+        "exact": 0
+      },
+      "coverage_frac": {
+        "exact": 0,
+        "exact_or_type": 0.4,
+        "exact_or_agent": 0,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0,
+        "type": 0.4,
+        "agent": 0,
+        "global": 0.6,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "type": {
+          "median_pct": 18.4147,
+          "mean_pct": 21.6161,
+          "n_key_instances": 8
+        },
+        "agent": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "global": {
+          "median_pct": 21.2938,
+          "mean_pct": 25.3492,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 56.6667,
+      "raw_within_25pct": 30,
+      "samples_total": 60
+    },
+    {
+      "sigma": 0.3,
+      "N": 6,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.1667,
+        "by_agent": 0.0192,
+        "exact": 0
+      },
+      "coverage_frac": {
+        "exact": 0,
+        "exact_or_type": 0.725,
+        "exact_or_agent": 0.0833,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0,
+        "type": 0.725,
+        "agent": 0.0833,
+        "global": 0.1917,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "type": {
+          "median_pct": 11.8243,
+          "mean_pct": 16.5895,
+          "n_key_instances": 20
+        },
+        "agent": {
+          "median_pct": 35.5624,
+          "mean_pct": 28.6807,
+          "n_key_instances": 5
+        },
+        "global": {
+          "median_pct": 18.7862,
+          "mean_pct": 20.5481,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 54.1667,
+      "raw_within_25pct": 38.3333,
+      "samples_total": 120
+    },
+    {
+      "sigma": 0.3,
+      "N": 12,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.2417,
+        "by_agent": 0.1,
+        "exact": 0.0103
+      },
+      "coverage_frac": {
+        "exact": 0.2083,
+        "exact_or_type": 0.8208,
+        "exact_or_agent": 0.2708,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.2083,
+        "type": 0.6125,
+        "agent": 0.0625,
+        "global": 0.1167,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 7.6923,
+          "mean_pct": 12.4405,
+          "n_key_instances": 16
+        },
+        "type": {
+          "median_pct": 10.1175,
+          "mean_pct": 12.505,
+          "n_key_instances": 29
+        },
+        "agent": {
+          "median_pct": 21.2411,
+          "mean_pct": 21.2588,
+          "n_key_instances": 26
+        },
+        "global": {
+          "median_pct": 10.9695,
+          "mean_pct": 12.5672,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 57.9167,
+      "raw_within_25pct": 40,
+      "samples_total": 240
+    },
+    {
+      "sigma": 0.3,
+      "N": 24,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.35,
+        "by_agent": 0.2615,
+        "exact": 0.0346
+      },
+      "coverage_frac": {
+        "exact": 0.4438,
+        "exact_or_type": 0.8813,
+        "exact_or_agent": 0.5229,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.4438,
+        "type": 0.4375,
+        "agent": 0.0792,
+        "global": 0.0396,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 12.9462,
+          "mean_pct": 15.0229,
+          "n_key_instances": 54
+        },
+        "type": {
+          "median_pct": 9.5855,
+          "mean_pct": 11.7861,
+          "n_key_instances": 42
+        },
+        "agent": {
+          "median_pct": 16.1098,
+          "mean_pct": 21.3592,
+          "n_key_instances": 68
+        },
+        "global": {
+          "median_pct": 6.4772,
+          "mean_pct": 7.3691,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 58.9583,
+      "raw_within_25pct": 42.7083,
+      "samples_total": 480
+    },
+    {
+      "sigma": 0.3,
+      "N": 48,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.475,
+        "by_agent": 0.5231,
+        "exact": 0.0705
+      },
+      "coverage_frac": {
+        "exact": 0.5823,
+        "exact_or_type": 0.9333,
+        "exact_or_agent": 0.6448,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.5823,
+        "type": 0.351,
+        "agent": 0.0625,
+        "global": 0.0042,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 9.4406,
+          "mean_pct": 14.3047,
+          "n_key_instances": 110
+        },
+        "type": {
+          "median_pct": 6.6605,
+          "mean_pct": 9.244,
+          "n_key_instances": 57
+        },
+        "agent": {
+          "median_pct": 15.6982,
+          "mean_pct": 19.6955,
+          "n_key_instances": 136
+        },
+        "global": {
+          "median_pct": 4.9008,
+          "mean_pct": 5.9218,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": 9.0909,
+          "mean_pct": 9.0909,
+          "n_key_instances": 1
+        }
+      },
+      "adjusted_within_25pct": 60,
+      "raw_within_25pct": 38.0208,
+      "samples_total": 960
+    },
+    {
+      "sigma": 0.3,
+      "N": 96,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.6833,
+        "by_agent": 0.7346,
+        "exact": 0.1359
+      },
+      "coverage_frac": {
+        "exact": 0.7359,
+        "exact_or_type": 0.9693,
+        "exact_or_agent": 0.7651,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.7359,
+        "type": 0.2333,
+        "agent": 0.0292,
+        "global": 0.0016,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 10.1187,
+          "mean_pct": 13.4268,
+          "n_key_instances": 212
+        },
+        "type": {
+          "median_pct": 6.9171,
+          "mean_pct": 10.074,
+          "n_key_instances": 82
+        },
+        "agent": {
+          "median_pct": 11.7925,
+          "mean_pct": 15.9903,
+          "n_key_instances": 191
+        },
+        "global": {
+          "median_pct": 2.4504,
+          "mean_pct": 3.2321,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": 4.2735,
+          "mean_pct": 7.8531,
+          "n_key_instances": 36
+        }
+      },
+      "adjusted_within_25pct": 61.5104,
+      "raw_within_25pct": 38.4896,
+      "samples_total": 1920
+    },
+    {
+      "sigma": 0.3,
+      "N": 192,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.9333,
+        "by_agent": 0.9192,
+        "exact": 0.2327
+      },
+      "coverage_frac": {
+        "exact": 0.8383,
+        "exact_or_type": 0.9969,
+        "exact_or_agent": 0.8414,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.8383,
+        "type": 0.1586,
+        "agent": 0.0031,
+        "global": 0,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 8.5973,
+          "mean_pct": 11.3964,
+          "n_key_instances": 363
+        },
+        "type": {
+          "median_pct": 6.0498,
+          "mean_pct": 8.3016,
+          "n_key_instances": 112
+        },
+        "agent": {
+          "median_pct": 10.4066,
+          "mean_pct": 13.5628,
+          "n_key_instances": 239
+        },
+        "global": {
+          "median_pct": 2.042,
+          "mean_pct": 2.5435,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": 4.7552,
+          "mean_pct": 5.8785,
+          "n_key_instances": 80
+        }
+      },
+      "adjusted_within_25pct": 61.9531,
+      "raw_within_25pct": 36.6406,
+      "samples_total": 3840
+    },
+    {
+      "sigma": 0.6,
+      "N": 0,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 0,
+        "by_type": 0,
+        "by_agent": 0,
+        "exact": 0
+      },
+      "coverage_frac": {
+        "exact": null,
+        "exact_or_type": null,
+        "exact_or_agent": null,
+        "any_factor": null
+      },
+      "fallback_source_share": {
+        "exact": null,
+        "type": null,
+        "agent": null,
+        "global": null,
+        "none": null
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "type": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "agent": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "global": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": null,
+      "raw_within_25pct": null,
+      "samples_total": 0
+    },
+    {
+      "sigma": 0.6,
+      "N": 3,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.0667,
+        "by_agent": 0,
+        "exact": 0
+      },
+      "coverage_frac": {
+        "exact": 0,
+        "exact_or_type": 0.4,
+        "exact_or_agent": 0,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0,
+        "type": 0.4,
+        "agent": 0,
+        "global": 0.6,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "type": {
+          "median_pct": 29.6722,
+          "mean_pct": 43.876,
+          "n_key_instances": 8
+        },
+        "agent": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "global": {
+          "median_pct": 38.4465,
+          "mean_pct": 43.9606,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 45,
+      "raw_within_25pct": 15,
+      "samples_total": 60
+    },
+    {
+      "sigma": 0.6,
+      "N": 6,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.1667,
+        "by_agent": 0.0192,
+        "exact": 0
+      },
+      "coverage_frac": {
+        "exact": 0,
+        "exact_or_type": 0.725,
+        "exact_or_agent": 0.0833,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0,
+        "type": 0.725,
+        "agent": 0.0833,
+        "global": 0.1917,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        },
+        "type": {
+          "median_pct": 24.8504,
+          "mean_pct": 39.1166,
+          "n_key_instances": 20
+        },
+        "agent": {
+          "median_pct": 47.7339,
+          "mean_pct": 37.9661,
+          "n_key_instances": 5
+        },
+        "global": {
+          "median_pct": 29.4046,
+          "mean_pct": 33.9026,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 40.8333,
+      "raw_within_25pct": 20,
+      "samples_total": 120
+    },
+    {
+      "sigma": 0.6,
+      "N": 12,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.2417,
+        "by_agent": 0.1,
+        "exact": 0.0103
+      },
+      "coverage_frac": {
+        "exact": 0.2083,
+        "exact_or_type": 0.8208,
+        "exact_or_agent": 0.2708,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.2083,
+        "type": 0.6125,
+        "agent": 0.0625,
+        "global": 0.1167,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 21.7832,
+          "mean_pct": 33.3237,
+          "n_key_instances": 16
+        },
+        "type": {
+          "median_pct": 21.2605,
+          "mean_pct": 28.1945,
+          "n_key_instances": 29
+        },
+        "agent": {
+          "median_pct": 32.9348,
+          "mean_pct": 38.2713,
+          "n_key_instances": 26
+        },
+        "global": {
+          "median_pct": 13.0115,
+          "mean_pct": 18.2905,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 36.6667,
+      "raw_within_25pct": 24.1667,
+      "samples_total": 240
+    },
+    {
+      "sigma": 0.6,
+      "N": 24,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.35,
+        "by_agent": 0.2615,
+        "exact": 0.0346
+      },
+      "coverage_frac": {
+        "exact": 0.4438,
+        "exact_or_type": 0.8813,
+        "exact_or_agent": 0.5229,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.4438,
+        "type": 0.4375,
+        "agent": 0.0792,
+        "global": 0.0396,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 24.7863,
+          "mean_pct": 34.1782,
+          "n_key_instances": 54
+        },
+        "type": {
+          "median_pct": 18.6928,
+          "mean_pct": 23.5601,
+          "n_key_instances": 42
+        },
+        "agent": {
+          "median_pct": 29.798,
+          "mean_pct": 42.3662,
+          "n_key_instances": 68
+        },
+        "global": {
+          "median_pct": 12.1947,
+          "mean_pct": 12.6023,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": null,
+          "mean_pct": null,
+          "n_key_instances": 0
+        }
+      },
+      "adjusted_within_25pct": 37.0833,
+      "raw_within_25pct": 27.5,
+      "samples_total": 480
+    },
+    {
+      "sigma": 0.6,
+      "N": 48,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.475,
+        "by_agent": 0.5231,
+        "exact": 0.0705
+      },
+      "coverage_frac": {
+        "exact": 0.5823,
+        "exact_or_type": 0.9333,
+        "exact_or_agent": 0.6448,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.5823,
+        "type": 0.351,
+        "agent": 0.0625,
+        "global": 0.0042,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 20.7835,
+          "mean_pct": 32.5558,
+          "n_key_instances": 110
+        },
+        "type": {
+          "median_pct": 14.0741,
+          "mean_pct": 18.5237,
+          "n_key_instances": 57
+        },
+        "agent": {
+          "median_pct": 26.0867,
+          "mean_pct": 36.266,
+          "n_key_instances": 136
+        },
+        "global": {
+          "median_pct": 10.1527,
+          "mean_pct": 11.3012,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": 26.5734,
+          "mean_pct": 26.5734,
+          "n_key_instances": 1
+        }
+      },
+      "adjusted_within_25pct": 35,
+      "raw_within_25pct": 25.3125,
+      "samples_total": 960
+    },
+    {
+      "sigma": 0.6,
+      "N": 96,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.6833,
+        "by_agent": 0.7346,
+        "exact": 0.1359
+      },
+      "coverage_frac": {
+        "exact": 0.7359,
+        "exact_or_type": 0.9693,
+        "exact_or_agent": 0.7651,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.7359,
+        "type": 0.2333,
+        "agent": 0.0292,
+        "global": 0.0016,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 21.2734,
+          "mean_pct": 29.9031,
+          "n_key_instances": 212
+        },
+        "type": {
+          "median_pct": 13.2744,
+          "mean_pct": 19.4247,
+          "n_key_instances": 82
+        },
+        "agent": {
+          "median_pct": 20.527,
+          "mean_pct": 30.2917,
+          "n_key_instances": 191
+        },
+        "global": {
+          "median_pct": 3.7327,
+          "mean_pct": 5.4431,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": 12.704,
+          "mean_pct": 18.0253,
+          "n_key_instances": 36
+        }
+      },
+      "adjusted_within_25pct": 34.5833,
+      "raw_within_25pct": 25.1042,
+      "samples_total": 1920
+    },
+    {
+      "sigma": 0.6,
+      "N": 192,
+      "seeds": 20,
+      "activation_frac": {
+        "global": 1,
+        "by_type": 0.9333,
+        "by_agent": 0.9192,
+        "exact": 0.2327
+      },
+      "coverage_frac": {
+        "exact": 0.8383,
+        "exact_or_type": 0.9969,
+        "exact_or_agent": 0.8414,
+        "any_factor": 1
+      },
+      "fallback_source_share": {
+        "exact": 0.8383,
+        "type": 0.1586,
+        "agent": 0.0031,
+        "global": 0,
+        "none": 0
+      },
+      "factor_error_pct": {
+        "exact": {
+          "median_pct": 18.3673,
+          "mean_pct": 25.7788,
+          "n_key_instances": 363
+        },
+        "type": {
+          "median_pct": 10.3097,
+          "mean_pct": 15.3977,
+          "n_key_instances": 112
+        },
+        "agent": {
+          "median_pct": 17.3506,
+          "mean_pct": 24.1,
+          "n_key_instances": 239
+        },
+        "global": {
+          "median_pct": 3.7327,
+          "mean_pct": 4.6614,
+          "n_key_instances": 20
+        },
+        "exact_n_ge_12": {
+          "median_pct": 11.7133,
+          "mean_pct": 13.2426,
+          "n_key_instances": 80
+        }
+      },
+      "adjusted_within_25pct": 33.8802,
+      "raw_within_25pct": 24.7396,
+      "samples_total": 3840
+    }
+  ]
+}
