@@ -231,5 +231,12 @@ OUT="$(timeout 60 env -i PATH="$EMPTYBIN" OPENCODE_BIN="$OVERRIDE_STUB_BIN/openc
 [ "$RC" = "0" ]; check "stripped-env-ceremony-exit-0" $?
 board_closed; check "stripped-env-board-CLOSED" $?
 
+# --------------------------------------------------------------------- 10 --
+echo "--- [10] scheduler-env invocation shape (C7-16 live diagnosis) ---"
+grep -q 'env -u LD_PRELOAD' "$RUN_SRC"; check "opencode-invoked-without-LD_PRELOAD" $?
+grep -q '_glibc_bin' "$RUN_SRC"; check "glibc-bin-appended-for-ldso" $?
+grep -q 'deepseek-v4.1-flash-free' "$RUN_SRC"; check "model-default-is-verified-successor-route" $?
+grep -E 'OPENCODE_EXTRA=.*--pure' "$RUN_SRC" >/dev/null 2>&1; [ $? -ne 0 ]; check "no-dead--pure-flag-in-defaults" $?
+
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

@@ -23,6 +23,16 @@ case ":$PATH:" in
   *":${PREFIX:-/data/data/com.termux/files/usr}/bin:"*) ;;
   *) export PATH="${PREFIX:-/data/data/com.termux/files/usr}/bin:$PATH" ;;
 esac
+# C7-16: the PATH `opencode` is a glibc-runner shim needing ld.so by name —
+# append (never prepend: glibc python3/node must not shadow Termux builds,
+# they break under the termux-exec preload) the glibc bin dir if present.
+_glibc_bin="${PREFIX:-/data/data/com.termux/files/usr}/glibc/bin"
+if [ -d "$_glibc_bin" ]; then
+  case ":$PATH:" in
+    *":$_glibc_bin:"*) ;;
+    *) export PATH="$PATH:$_glibc_bin" ;;
+  esac
+fi
 # ---- single-instance lock (TASK-C7-16) --------------------------------
 # Overlapping firings (registration bursts / >1h runs) raced on board/state
 # writes and the opencode DB. Hold an flock for the whole run; a second
@@ -260,7 +270,7 @@ invoke_agent() { # agent prompt -> prints reply text
     attempt=$((attempt+1))
     local _err_before=0
     [ -f "$errlog" ] && _err_before=$(wc -c < "$errlog" 2>/dev/null || echo 0)
-    out="$(timeout "$AGENT_TIMEOUT" $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"
+    out="$(timeout "$AGENT_TIMEOUT" env -u LD_PRELOAD $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"
     local _seg=""
     if [ -f "$errlog" ]; then _seg="$(tail -c +$((_err_before+1)) "$errlog" 2>/dev/null || true)"; fi
     # (--auto above: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply)
