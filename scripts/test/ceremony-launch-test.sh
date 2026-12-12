@@ -180,5 +180,56 @@ for wname in micro_sync sprint_cycle exec_review; do
 done
 grep -q -- '--job-id 3001' "$SCHEDCAP"; check "scheduler-stub-got-job-3001" $?
 
+# ---------------------------------------------------------------------- 7 --
+echo "--- [7] single-instance lock: concurrent firing refused ---"
+make_project
+LOCKF="$PROJ/.agile_system/ceremony-run.lock"
+( flock -x 9; sleep 8 ) 9>"$LOCKF" &
+HOLDER=$!
+sleep 1
+OUT="$(timeout 30 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+kill $HOLDER 2>/dev/null; wait $HOLDER 2>/dev/null
+[ "$RC" = "0" ]; check "lock-held-ceremony-exits-0" $?
+printf '%s' "$OUT" | grep -q 'single-instance guard'; check "lock-held-ceremony-skips-with-guard-message" $?
+board_closed; [ $? -ne 0 ]; check "lock-held-ceremony-did-not-close-board" $?
+
+# ---------------------------------------------------------------------- 8 --
+echo "--- [8] database-locked retry: stub fails locked x2 then succeeds ---"
+make_project
+LOCKSTUB_BIN="$TESTROOT/stubbin-locked"
+LOCK_COUNTER="$TESTROOT/locked-count.txt"
+mkdir -p "$LOCKSTUB_BIN"; printf '0\n' > "$LOCK_COUNTER"
+cat > "$LOCKSTUB_BIN/opencode" <<'STUB_EOF'
+#!/bin/sh
+C="@COUNTER@"
+n=$(cat "$C" 2>/dev/null || echo 0)
+n=$((n + 1)); printf '%s\n' "$n" > "$C"
+if [ "$n" -le 2 ]; then
+  echo "database is locked" >&2
+  exit 1
+fi
+printf '%s\n' '{"part":{"text":"CLOSED"}}'
+exit 0
+STUB_EOF
+sed -i "s|@COUNTER@|$LOCK_COUNTER|g" "$LOCKSTUB_BIN/opencode"
+chmod +x "$LOCKSTUB_BIN/opencode"
+OUT="$(timeout 120 env PATH="$LOCKSTUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_RETRY_SLEEP=0 \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "locked-retry-ceremony-exit-0" $?
+board_closed; check "locked-retry-board-CLOSED" $?
+grep -q 'database is locked' "$PROJ/.agile_system/ceremony-run.err" 2>/dev/null
+check "locked-retry-stderr-captured-in-errlog" $?
+
+# ---------------------------------------------------------------------- 9 --
+echo "--- [9] env normalization: stripped env (no HOME/PATH) still launches ---"
+make_project
+OUT="$(timeout 60 env -i PATH="$EMPTYBIN" OPENCODE_BIN="$OVERRIDE_STUB_BIN/opencode" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "stripped-env-ceremony-exit-0" $?
+board_closed; check "stripped-env-board-CLOSED" $?
+
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
