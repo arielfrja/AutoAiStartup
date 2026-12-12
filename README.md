@@ -64,6 +64,8 @@ cd AutoAiStartup
 ./install.sh --uninstall
 ```
 
+Native formats (TASK-P0-04): `--target claude-code` transforms `agents/`/`commands/` into Claude-native Markdown with YAML front-matter (`<base>/agents/<id>.md` with `name`/`description`; `<base>/commands/<id>.md` with `description`) and generates a managed `CLAUDE.md` listing the full roster. `--target aider` generates per-agent YAML definitions (`<base>/agents/<id>.yaml`), their prompt bodies as conventions (`<base>/conventions/<id>.md`), and a managed `.aider.conf.yml` whose `read:` list loads those conventions. The opencode path is unchanged (raw opencode-format files, flat). Script/dashboard/skill support files are copied flat for both targets. Generated `CLAUDE.md`/`.aider.conf.yml` files carry an `autoai:managed` marker: an existing file without it is a user file and is preserved on both install and uninstall. Unknown `--target` values fail with the supported list (explicit `--target generic` remains the escape hatch; `--target claude` is an alias for `claude-code`).
+
 Or via npm (after `npm publish`):
 
 ```bash
