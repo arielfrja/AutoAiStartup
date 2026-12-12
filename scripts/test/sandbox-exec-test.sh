@@ -26,6 +26,14 @@
 #     runner timeout (124) in fallback mode — fallback cannot block network
 #     without root (sandbox_exec warns), so the honest assertion is
 #     "bounded + correctly labelled", never "blocked".
+#   J container-branch path translation (TASK-C7-27): a stub `docker` on PATH
+#     (info probe succeeds / fails per-case; `run` records argv, never
+#     executes a container — no daemon exists on this device) proves the
+#     argv handed to the runtime: host script path under the mounted repo
+#     root -> translated /repo/<relative> token (never the host-absolute
+#     script path); script outside the mount (incl. a sibling-prefix dir)
+#     -> refused exit 2 with `docker run` never invoked; daemon-unreachable
+#     stub -> fallback behaviour unchanged (exit-7 propagation).
 # Run: bash scripts/test/sandbox-exec-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -265,6 +273,102 @@ if grep -q "FALLBACK" "$TESTROOT/i.err"; then
 else
   [ "$RC" != "0" ]; check "container-network-probe-failed-nonzero" $?
 fi
+
+# ------------------------------- J. container-path translation (stub docker) --
+# No daemon exists on this device (and none is faked): the stub binary only
+# (a) answers the `info` daemon probe and (b) records `run` argv, one arg per
+# line, to $STUB_ARGV_LOG. Assertions are on that argv + exit codes + stderr
+# labels — never on container execution (mode-aware honesty, cf. §E/§I).
+echo "--- [J] container-branch path translation via stub docker (TASK-C7-27) ---"
+STUBBIN="$TESTROOT/stubbin"
+mkdir -p "$STUBBIN"
+cat > "$STUBBIN/docker" <<'EOF'
+#!/bin/sh
+# stub docker for sandbox-exec-test §J: info -> ${STUB_INFO_EXIT:-0};
+# run -> record argv (one per line) to $STUB_ARGV_LOG, exit ${STUB_RUN_EXIT:-0}.
+case "${1:-}" in
+  info) exit "${STUB_INFO_EXIT:-0}" ;;
+  run)
+    shift
+    LOG="${STUB_ARGV_LOG:?STUB_ARGV_LOG required}"
+    : >> "$LOG"
+    for a in "$@"; do printf '%s\n' "$a" >> "$LOG"; done
+    exit "${STUB_RUN_EXIT:-0}" ;;
+  *) exit 0 ;;
+esac
+EOF
+chmod +x "$STUBBIN/docker"
+
+# Fake mounted repo root + scripts under it (translation source tree).
+FREPO="$TESTROOT/container-repo"
+mkdir -p "$FREPO/scripts" "$FREPO/experiments/evaluations"
+cat > "$FREPO/scripts/probe.sh" <<'EOF'
+#!/bin/sh
+echo STUB_CONTAINER_PROBE_SH
+EOF
+cat > "$FREPO/scripts/probe.py" <<'EOF'
+print("STUB_CONTAINER_PROBE_PY")
+EOF
+chmod +x "$FREPO/scripts/probe.sh" "$FREPO/scripts/probe.py"
+FREPO_REAL="$(readlink -f "$FREPO" 2>/dev/null || echo "$FREPO")"
+
+run_sandbox_stub() { # run_sandbox_stub <log> <script> <info_exit> ; sets RC
+  local logf="$1" script="$2" info_exit="$3"
+  : > "$logf"
+  PATH="$STUBBIN:$PATH" STUB_ARGV_LOG="$logf" STUB_INFO_EXIT="$info_exit" \
+    SANDBOX_REPO_ROOT="$FREPO" bash "$SANDBOX" "$script" 10 \
+    >"$logf.out" 2>"$logf.err"; RC=$?
+}
+
+# J1: .sh under the mount -> argv carries /repo/scripts/probe.sh, never the
+# host-absolute script path as a token; the -v mount arg legitimately keeps
+# the host repo-root path (that is the mount source, not the script path).
+LOG="$TESTROOT/j1.argv"
+run_sandbox_stub "$LOG" "$FREPO/scripts/probe.sh" 0
+[ "$RC" = "0" ]; check "stub-container-sh-exit-0 (stub run exit propagated)" $?
+grep -q "sandbox mode = CONTAINER (docker" "$LOG.err"; check "stub-container-mode-labelled-on-stderr" $?
+grep -qx "/repo/scripts/probe.sh" "$LOG"; check "container-argv-has-translated-sh-path /repo/scripts/probe.sh" $?
+grep -qx "$FREPO_REAL/scripts/probe.sh" "$LOG"; [ $? -ne 0 ]; check "container-argv-no-host-absolute-sh-leak (exact-token)" $?
+grep -qx "$FREPO_REAL:/repo:ro" "$LOG"; check "container-argv-mount-source-is-host-repo-root:ro" $?
+
+# J2: .py under the mount -> `python3 /repo/scripts/probe.py` (adjacent tokens)
+LOG="$TESTROOT/j2.argv"
+run_sandbox_stub "$LOG" "$FREPO/scripts/probe.py" 0
+[ "$RC" = "0" ]; check "stub-container-py-exit-0" $?
+awk 'prev=="python3" && $0=="/repo/scripts/probe.py" {ok=1} {prev=$0} END{exit !ok}' "$LOG"
+check "container-argv-python3-adjacent-translated-py-path" $?
+grep -qx "$FREPO_REAL/scripts/probe.py" "$LOG"; [ $? -ne 0 ]; check "container-argv-no-host-absolute-py-leak (exact-token)" $?
+
+# J3: script OUTSIDE the mount -> refused exit 2, docker run never invoked
+OUTSIDE="$TESTROOT/outside-probe.sh"
+printf '#!/bin/sh\necho SHOULD_NOT_RUN_OUTSIDE\n' > "$OUTSIDE"; chmod +x "$OUTSIDE"
+LOG="$TESTROOT/j3.argv"
+run_sandbox_stub "$LOG" "$OUTSIDE" 0
+[ "$RC" = "2" ]; check "outside-mount-script-refused-exit-2" $?
+[ ! -s "$LOG" ]; check "outside-mount-docker-run-never-invoked (argv log empty)" $?
+grep -q "outside mounted repo root" "$LOG.err"; check "outside-mount-refusal-message-clear-on-stderr" $?
+grep -q "SHOULD_NOT_RUN_OUTSIDE" "$LOG.out"; [ $? -ne 0 ]; check "outside-mount-script-not-executed" $?
+
+# J4: sibling-prefix dir ("<root>-evil/") must NOT satisfy the under-mount
+# prefix test — translation requires a directory boundary, not a string prefix.
+EVIL="$TESTROOT/container-repo-evil"
+mkdir -p "$EVIL"
+printf '#!/bin/sh\necho SHOULD_NOT_RUN_EVIL\n' > "$EVIL/probe.sh"; chmod +x "$EVIL/probe.sh"
+LOG="$TESTROOT/j4.argv"
+run_sandbox_stub "$LOG" "$EVIL/probe.sh" 0
+[ "$RC" = "2" ]; check "sibling-prefix-script-refused-exit-2 (no prefix-boundary bypass)" $?
+[ ! -s "$LOG" ]; check "sibling-prefix-docker-run-never-invoked" $?
+
+# J5: stub daemon UNREACHABLE (binary present, info fails — the Termux case)
+# -> fallback unchanged: host execution, exit-code propagation, warnings.
+LOG="$TESTROOT/j5.argv"
+PATH="$STUBBIN:$PATH" STUB_ARGV_LOG="$LOG" STUB_INFO_EXIT=1 \
+  SANDBOX_REPO_ROOT="$FREPO" bash "$SANDBOX" "$FIX/exit7.sh" 5 \
+  >"$TESTROOT/j5.out" 2>"$TESTROOT/j5.err"; RC=$?
+[ "$RC" = "7" ]; check "stub-daemon-down-fallback-exit-7-propagated (unchanged)" $?
+grep -q "BEFORE_EXIT_7" "$TESTROOT/j5.out"; check "stub-daemon-down-fallback-stdout-preserved" $?
+grep -q "daemon unreachable" "$TESTROOT/j5.err"; check "stub-daemon-down-fallback-warned" $?
+grep -q "FALLBACK" "$TESTROOT/j5.err"; check "stub-daemon-down-fallback-labelled" $?
 
 echo "=== sandbox-exec-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

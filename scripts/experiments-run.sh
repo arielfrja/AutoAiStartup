@@ -4,7 +4,8 @@
 # Routes a prototype script through scripts/lib/sandbox_exec.sh (the P0-03
 # sandbox) instead of running it unconfined. sandbox_exec.sh's interface is
 # `<script_path> [timeout_sec]` with NO argv forwarding and NO env scrubbing,
-# so this runner is a thin adapter around it (sandbox_exec.sh is unchanged):
+# so this runner is a thin adapter around it (its <script> [timeout]
+# interface is unchanged; TASK-C7-27 fixed only its container-path mapping):
 #   * it generates a small wrapper script in the work dir that execs the real
 #     prototype with the caller's argv (extension dispatch mirrors
 #     sandbox_exec.sh's fallback: .py -> python3, .sh -> bash, .js -> node,
@@ -50,12 +51,13 @@
 #     absolute path outside the work dir can still do so in fallback mode.
 #     Treat fallback confinement as accident-prevention, not a security
 #     boundary (same Tier-0 honesty as scripts/agent-env.sh).
-#   * Known pre-existing limitation of the P0-03 container path (not changed
-#     here): sandbox_exec.sh passes the host-absolute script path to the
-#     container while mounting the repo at /repo, so container mode only
-#     works when host and container paths coincide. The fallback path above
-#     is the operative one on hosts without a daemon. Fixing sandbox_exec's
-#     path translation is a follow-up; this runner does not hide it.
+#   * Container-mode path translation (TASK-C7-27): sandbox_exec.sh maps a
+#     host script path under the mounted repo root to its /repo/... container
+#     path and REFUSES (exit 2) scripts outside the mount. This runner's
+#     generated wrapper lives in the work dir, so with the default mktemp
+#     work dir (outside the repo) container mode refuses at the wrapper —
+#     pass a --workdir under the repo root for container mode, or rely on
+#     the fallback path (operative on hosts without a daemon).
 #   * If scripts/lib/sandbox_exec.sh is missing entirely, this runner REFUSES
 #     (exit 2) rather than exec'ing the prototype unconfined.
 #
@@ -97,7 +99,7 @@ while [ $# -gt 0 ]; do
     --rm-workdir) RM_WORKDIR=1; shift ;;
     --) shift; PROTO_ARGS=("$@"); break ;;
     -h|--help)
-      sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; exit 0 ;;
     -*)
       if [ -z "$SCRIPT_PATH" ]; then die2 "unknown option: $1 (usage: experiments-run.sh [--timeout SEC] [--workdir DIR] [--pass-env NAME] [--rm-workdir] <script> [-- <args...>])"; fi
       PROTO_ARGS+=("$1"); shift ;;
