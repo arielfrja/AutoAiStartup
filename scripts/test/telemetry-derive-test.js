@@ -9,6 +9,10 @@
  * fresh live_file wins; stale live_file falls through; github probe is
  * labelled GitHub-only); deployments gh injection + offline keep-previous;
  * ceremony telemetry-hook warn-only on derivation failure.
+ * TASK-C7-44: ledger reads delegate to shared scripts/lib/event-ledger.js
+ * (shared-path vs standalone-shim parity on identical fixture ledgers,
+ * corrupt/non-.json tolerance, missing-dir empty ledger, standalone
+ * single-file copy derivation).
  * Exit: 0 = all pass, 1 = any failure.
  */
 'use strict';
@@ -35,6 +39,11 @@ const hookPath = firstExisting([
   path.join(__dirname, 'telemetry-hook.sh'),
   path.join(__dirname, '..', 'lib', 'telemetry-hook.sh'),
   path.join(__dirname, '..', '..', 'scripts', 'lib', 'telemetry-hook.sh'),
+]);
+const ledgerPath = firstExisting([
+  path.join(__dirname, '..', 'lib', 'event-ledger.js'),
+  path.join(__dirname, '..', '..', 'scripts', 'lib', 'event-ledger.js'),
+  path.join(__dirname, 'lib', 'event-ledger.js'),
 ]);
 
 const NOW = '2026-12-12T00:00:00.000Z';
@@ -203,6 +212,133 @@ const hookProj2 = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-hook2-'));
 const hookLog2 = path.join(hookProj2, 'ceremony.log');
 const hookRun2 = spawnSync('bash', ['-c', `. '${hookPath}'; telemetry_close_hook exec_review '${hookProj2}' '${hookLog2}'; echo HOOK_EXIT=$?`], { encoding: 'utf8' });
 ok('hook returns 0 silently when derive script missing', hookRun2.status === 0 && (hookRun2.stdout || '').includes('HOOK_EXIT=0'));
+
+// ---------------------------------------------------------------- [7] TASK-C7-44 shared event-ledger migration
+console.log('[7] shared event-ledger (TASK-C7-44): parity, standalone fallback, corrupt tolerance');
+{
+  const ledger = require(ledgerPath);
+  const c744Dirs = [];
+  const mkProj = () => {
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-c744-'));
+    c744Dirs.push(proj);
+    writeJson(proj, '.agile_system/board.json', board);
+    writeJson(proj, '.agile_system/system_snapshot.json', { quota_utilization: 0.95, saved_at: '2026-08-04_1039', board_locked: false });
+    writeJson(proj, '.agile_system/okrs.json', {
+      objectives: [
+        { id: 'O1', key_results: [{ id: 'KR1', status: 'COMPLETE' }, { id: 'KR2', status: 'IN_PROGRESS' }] },
+        { id: 'O2', key_results: [{ id: 'KR1', status: 'COMPLETE' }, { id: 'KR2', status: 'COMPLETE' }, { id: 'KR3', status: 'PENDING' }] },
+      ],
+    });
+    writeJson(proj, '.agile_system/estimation_calibration.json', { global: { sample_count: 7, sum_estimate_h: 10, sum_actual_h: 5, factor: 0.5 } });
+    writeJson(proj, '.agile_system/telemetry.json', {
+      sprints: [{ id: 9, goal: 'keep-me' }],
+      custom_prev_key: { keep: true },
+      current: {
+        velocity: 99, cycle_time: 99, bugs: 99, deployments: 5, active_users: 3,
+        retention_rate: 0.5, mrr: 10, okr_progress: { stale: 1 }, research_spikes_run: 99,
+        feasibility_go_rate: 0.25, feedback_received: 99,
+      },
+    });
+    // Hand-written legacy ledger (pre-C7-40 shapes, as in [1]) + junk siblings.
+    events.forEach((e, i) => writeJson(proj, `.agile_system/events/e${i}.json`, e));
+    fs.writeFileSync(path.join(proj, '.agile_system', 'events', 'corrupt.json'), '{broken json');
+    fs.writeFileSync(path.join(proj, '.agile_system', 'events', 'note.txt'), 'not an event');
+    fs.writeFileSync(path.join(proj, '.agile_system', 'events', 'null.json'), 'null');
+    // Shared-module-written UUID8 events (duplicate T1 pair, deterministic ids):
+    // both the shared reader and the standalone shim must read these.
+    ledger.appendEventSync('TASK_STATUS_UPDATED', 'github-project-sync',
+      { taskId: 'T1', from: null, to: 'IN_PROGRESS' },
+      { baseDir: proj, timestamp: '2026-01-01T00:00:00.000Z', eventId: 'c7440001-1111-4111-8111-111111111111' });
+    ledger.appendEventSync('TASK_STATUS_UPDATED', 'github-project-sync',
+      { taskId: 'T1', from: 'IN_PROGRESS', to: 'CLOSED' },
+      { baseDir: proj, timestamp: '2026-01-01T02:00:00.000Z', eventId: 'c7440002-2222-4222-8222-222222222222' });
+    const inbox = path.join(proj, 'docs', 'feedback', 'inbox');
+    fs.mkdirSync(inbox, { recursive: true });
+    for (const n of ['a.md', 'b.md', 'c.md']) fs.writeFileSync(path.join(inbox, n), 'x\n');
+    return proj;
+  };
+  try {
+    const projShared = mkProj();
+    const projShim = mkProj();
+    const projAlone = mkProj();
+    const eventsDir = path.join(projShared, '.agile_system', 'events');
+
+    // Shared-path delegation + reader identity on the same ledger dir.
+    ok('[C7-44] canonical derive delegates to shared event-ledger module', derive._ledgerLib === ledger);
+    const sharedEvents = ledger.loadEvents(eventsDir);
+    ok('[C7-44] derive.loadEvents == shared loadEvents (incl. shared-written UUID8 + legacy hand-written)',
+      eq(derive.loadEvents(eventsDir), sharedEvents));
+    ok('[C7-44] corrupt .json skipped, non-.json skipped, parseable null kept (12 of 14 files)',
+      sharedEvents.length === 12 && sharedEvents.includes(null));
+    const t1Shared = sharedEvents.filter((e) => e && e.eventId && String(e.eventId).startsWith('c7440001'));
+    ok('[C7-44] shared-written UUID8 event readable (filename/body contract files present)',
+      t1Shared.length === 1 && fs.existsSync(path.join(eventsDir, '2026-01-01T00-00-00-000Z-TASK_STATUS_UPDATED-c7440001.json')));
+
+    // Deterministic ordering + missing-dir semantics (both readers).
+    const ordDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-c744-ord-'));
+    c744Dirs.push(ordDir);
+    for (const [name, marker] of [['c.json', 'C'], ['a.json', 'A'], ['b.json', 'B']]) {
+      fs.writeFileSync(path.join(ordDir, name), JSON.stringify({ marker }));
+    }
+    fs.writeFileSync(path.join(ordDir, 'x.json'), '{broken');
+    fs.writeFileSync(path.join(ordDir, 'y.txt'), 'junk');
+    const ordMarkers = derive.loadEvents(ordDir).map((e) => e.marker);
+    ok('[C7-44] deterministic filename ordering, corrupt/non-json skipped', eq(ordMarkers, ['A', 'B', 'C'])
+      && eq(ledger.loadEvents(ordDir).map((e) => e.marker), ['A', 'B', 'C']));
+    ok('[C7-44] missing events dir -> empty ledger (shared reader)',
+      eq(ledger.loadEvents(path.join(ordDir, 'nope')), []) && eq(derive.loadEvents(path.join(ordDir, 'nope')), []));
+
+    // Shared-path derived telemetry (in-process canonical module).
+    const derivedShared = derive.deriveTelemetry({ root: projShared, now: NOW, noGh: true }).telemetry;
+    ok('[C7-44] shared-path cycle_time unchanged (median 4h, 3 pairs)',
+      derivedShared.current.cycle_time === 4 && derivedShared.derivation_meta.groups.cycle_time.pairs === 3);
+
+    // Standalone shim copy: telemetry-derive.js + its pre-existing
+    // quota-source.js sibling, but NO lib/event-ledger.js beside it.
+    // (quota-source is copied so the quota block — an orthogonal
+    // pre-existing sibling fallback — is identical on both paths and
+    // the parity assertion below can be byte-object exact; a strict
+    // alone-copy run follows separately.)
+    const soloScripts = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-c744-solo-'));
+    c744Dirs.push(soloScripts);
+    fs.copyFileSync(derivePath, path.join(soloScripts, 'telemetry-derive.js'));
+    fs.copyFileSync(quotaPath, path.join(soloScripts, 'quota-source.js'));
+    ok('[C7-44] standalone copy has no resolvable lib/event-ledger.js',
+      !fs.existsSync(path.join(soloScripts, 'lib', 'event-ledger.js')));
+    const soloMod = require(path.join(soloScripts, 'telemetry-derive.js'));
+    ok('[C7-44] standalone module _ledgerLib is null (shim path taken)', soloMod._ledgerLib === null);
+    ok('[C7-44] shim loadEvents == shared loadEvents on same ledger (both directions readable)',
+      eq(soloMod.loadEvents(eventsDir), sharedEvents));
+    ok('[C7-44] shim missing-dir -> []', eq(soloMod.loadEvents(path.join(ordDir, 'nope')), []));
+
+    const shimRun = spawnSync(process.execPath,
+      [path.join(soloScripts, 'telemetry-derive.js'), '--project-root', projShim, '--now', NOW, '--no-gh'],
+      { encoding: 'utf8' });
+    ok('[C7-44] standalone shim CLI exit 0', shimRun.status === 0);
+    const derivedShim = JSON.parse(fs.readFileSync(path.join(projShim, '.agile_system', 'telemetry.json'), 'utf8'));
+    ok('[C7-44] shared-path vs shim-path: identical derived telemetry object on identical fixture ledger',
+      eq(derivedShim, derivedShared));
+
+    // Strict alone copy: ONLY telemetry-derive.js in its temp dir
+    // (no lib/, no quota-source sibling) must still derive correctly;
+    // quota falls back to its pre-existing labelled-unavailable block.
+    const aloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-c744-alone-'));
+    c744Dirs.push(aloneDir);
+    const aloneScript = path.join(aloneDir, 'telemetry-derive.js');
+    fs.copyFileSync(derivePath, aloneScript);
+    const aloneRun = spawnSync(process.execPath,
+      [aloneScript, '--project-root', projAlone, '--now', NOW, '--no-gh'], { encoding: 'utf8' });
+    ok('[C7-44] strict alone-copy CLI exit 0', aloneRun.status === 0);
+    const derivedAlone = JSON.parse(fs.readFileSync(path.join(projAlone, '.agile_system', 'telemetry.json'), 'utf8'));
+    ok('[C7-44] strict alone copy derives ledger/board fields correctly',
+      derivedAlone.current.velocity === 4 && derivedAlone.current.bugs === 3
+      && derivedAlone.current.cycle_time === 4 && derivedAlone.current.feedback_received === 3
+      && derivedAlone.current.okr_progress.complete_krs === 3
+      && derivedAlone.current.quota.source === 'unavailable' && derivedAlone.current.quota.utilization === null);
+  } finally {
+    for (const d of c744Dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+  }
+}
 
 // ---------------------------------------------------------------- cleanup + verdict
 for (const d of [fix, fix2, emptyRoot, hookProj, hookProj2]) {

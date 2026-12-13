@@ -160,7 +160,23 @@ function computeOkrProgress(okrs) {
   return { complete_krs: complete, total_krs: total, by_objective: byObjective };
 }
 
+// TASK-C7-44: ledger reads delegate to the canonical shared reader
+// scripts/lib/event-ledger.js (UUID8 contract: module header + specs.md
+// §3.5), resolved relative to this script — present in every wholesale
+// layout (canonical repo, flat installs, nested-generic installs,
+// check-updates targets with lib propagation; same matrix as
+// github-project-sync.js / estimation-calibrate.js TASK-C7-40). The
+// inline reader below remains only for standalone single-file copies
+// (atomic-io precedent in writeJsonAtomic below); it is
+// contract-identical (sorted .json parse, corrupt skipped, missing
+// dir -> []). Semantically the pre-C7-44 local reader was already
+// line-identical to the shared loadEvents, so cycle_time derivation
+// (per-task timestamp sort in computeCycleStats) is unchanged.
+let ledgerLib = null;
+try { ledgerLib = require(path.join(__dirname, 'lib', 'event-ledger.js')); } catch { ledgerLib = null; }
+
 function loadEvents(eventsDir) {
+  if (ledgerLib) return ledgerLib.loadEvents(eventsDir);
   let files = [];
   try { files = fs.readdirSync(eventsDir).sort(); } catch { return []; }
   const out = [];
@@ -395,4 +411,4 @@ if (require.main === module) {
   main(process.argv).then((c) => process.exit(c)).catch((e) => { console.error('[telemetry] FATAL: ' + e.message); process.exit(2); });
 }
 
-module.exports = { deriveTelemetry, computeBoardStats, computeCycleStats, computeOkrProgress, START_STATES };
+module.exports = { deriveTelemetry, computeBoardStats, computeCycleStats, computeOkrProgress, loadEvents, _ledgerLib: ledgerLib, START_STATES };
