@@ -7,6 +7,11 @@
  * (orchestrator fetches branch, merges sequentially, surfaces conflicts) —
  * productionized under the main-bot-gated ruleset as PR-based flows:
  *   list  (default, dry-run)  retained branches × classification table
+ *                             [--json] machine-readable rows (TASK-C7-49:
+ *                             {repo,base,branches:[{branch,agent,taskId,
+ *                             boardState,ahead,pr,ram,status,reason}]},
+ *                             compact single-line; consumed by the ceremony
+ *                             close hook so it lists ONCE per ceremony)
  *   open  [--apply]           push + PR per ready branch (devops bot identity)
  *   merge [--apply]           squash-merge APPROVED PRs only (devops bot)
  * Mutations require --apply AND env AUTOAI_ORCH_APPLY=1 (double-gate, like the
@@ -309,6 +314,7 @@ function main(argv) {
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === 'list' || a === 'open' || a === 'merge') opts.mode = a;
+    else if (a === '--json') opts.json = true;
     else if (a === '--apply') opts.apply = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--task') opts.task = argv[++i];
@@ -337,6 +343,14 @@ function main(argv) {
   const rows = buildRows({ root, base: opts.base, repo, ghBin: opts.ghBin, token: null, forceTask: opts.task || null });
 
   if (opts.mode === 'list') {
+    if (opts.json) {
+      // Machine-readable list (additive, TASK-C7-49): compact single-line
+      // JSON so callers can parse without scraping the human table and so
+      // logging the full output once stays one bounded line. Rows are the
+      // exact buildRows() objects the human table renders.
+      console.log(JSON.stringify({ repo, base: opts.base, branches: rows }));
+      return 0;
+    }
     console.log(`[list] repo=${repo} base=${opts.base} branches=${rows.length} (dry-run)`);
     for (const r of rows) {
       console.log(`${r.branch} task=${r.taskId} board=${r.boardState || '(none)'} ahead=${r.ahead} pr=${r.pr ? `#${r.pr.number} ${r.pr.state}` : '(none)'} ram=${r.ram} status=${r.status}${r.reason ? ` (${r.reason})` : ''}`);

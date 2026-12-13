@@ -145,6 +145,24 @@ console.log('stub-unhandled'); process.exit(0);
   ok('list: TASK-C merged', /TASK-C.*status=merged/.test(list.out));
   ok('list: TASK-D no-pr', /TASK-D.*status=no-pr/.test(list.out));
 
+  console.log('[2b] list --json (TASK-C7-49): machine-readable rows, human table unchanged');
+  {
+    const listJson = run(['list', '--json']);
+    let parsed = null;
+    try { parsed = JSON.parse(listJson.out.trim()); } catch { /* assert below fails */ }
+    ok('list --json: exit 0 + parseable {repo,base,branches}', listJson.code === 0 && !!parsed && parsed.repo === 'fixture/repo' && parsed.base === 'main' && Array.isArray(parsed.branches));
+    ok('list --json: compact single-line output (bounded when logged once)', listJson.out.trim().split('\n').length === 1);
+    const byTask = id => (parsed.branches || []).find(r => r.taskId === id) || {};
+    const a = byTask('TASK-A'), b = byTask('TASK-B'), c = byTask('TASK-C'), d = byTask('TASK-D');
+    ok('list --json: TASK-A row shape (branch/agent/taskId/boardState/ahead/pr/ram/status)',
+      a.branch === 'agent/dev-agent/TASK-A' && a.agent === 'dev-agent' && a.boardState === 'CLOSED' &&
+      a.ahead > 0 && a.pr === null && typeof a.ram === 'string' && a.status === 'no-pr');
+    ok('list --json: TASK-B blocked + TASK-C merged rows preserved',
+      b.status === 'blocked' && c.status === 'merged' && c.pr && c.pr.state === 'MERGED' && c.pr.number === 55);
+    ok('list --json: TASK-D no-pr row present', d.status === 'no-pr');
+    ok('list --json: no human [list] table header leaked into stdout', !listJson.out.includes('[list]'));
+  }
+
   const dryOpen = run(['open']);
   ok('open dry-run: no pr create calls', !calls().includes('pr create'));
   ok('open dry-run: nothing pushed', !remoteHas('agent/dev-agent/TASK-A'));
