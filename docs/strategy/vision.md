@@ -61,3 +61,12 @@ Decision Gates still halt for the founder.
   mission snapshot → 3c feedback `--github` → 3d deletion gated on founder Android
   sign-off §2). `TASK_STATUS_UPDATED` audit event is **preserved** in the adapter
   path when mutate APIs retire.
+- **PM delegation rule (founder-directed):** the project-manager **delegates** execution
+  subtasks to specialist agents (devops/backend/qa/security/research per task) and owns
+  coordination, integration, board/GitHub sync, and verification of their returns — it does
+  not silently do all implementation itself. Every PM return payload includes a delegation
+  map (agent type + subtask + outcome); if delegation is unavailable in-session, PM reports
+  that limitation explicitly instead of absorbing the work.
+  **Depth-limit amendment (2026-12-12):** harness subagent depth is 1 — a depth-1 PM cannot
+  spawn specialists (verified SEC-02 run). Working model: PM returns a delegation plan;
+  **CEO spawns the specialists directly** and PM integrates/verifies their returns.
