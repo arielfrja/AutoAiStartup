@@ -71,13 +71,7 @@ known_command() {
 }
 known_script() {
   case "$1" in
-    ceremony.sh|ceremony-run.sh|schedule-ceremonies.sh|serve-dashboard.sh|control-tower-server.js|control-tower-server-hardened.js|feedback-ingest.sh|check-updates.sh|cleanup.sh|context-skeleton.sh|github-project-sync.js|parse-reply.py|agent-env.sh|generate-mission-page.js|github-apps-manifest.js|github-apps-token.js|github-apps-create.js|github-apps-status.js|github-apps-create-test.js|generate-mission-page-test.js|clone-ci-gate.sh) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-known_script_lib() { # $1 = basename under scripts/lib/ (TASK-C7-40)
-  case "$1" in
-    event-ledger.js) return 0 ;;
+    ceremony.sh|ceremony-run.sh|schedule-ceremonies.sh|serve-dashboard.sh|control-tower-server.js|control-tower-server-hardened.js|feedback-ingest.sh|check-updates.sh|cleanup.sh|context-skeleton.sh|github-project-sync.js|parse-reply.py|agent-env.sh|generate-mission-page.js|github-apps-manifest.js|github-apps-token.js|github-apps-create.js|github-apps-status.js|github-apps-create-test.js|generate-mission-page-test.js) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -157,19 +151,6 @@ sync_from_root() { # $1 = upstream root
       known_script "$base" || continue
       sync_pair "$f" "$TARGET/scripts/$base" "script"
     done
-    # scripts/lib (TASK-C7-40): the canonical UUID8 event ledger shared by
-    # github-project-sync / estimation-calibrate / event-store delegates by
-    # relative path; propagate the whitelisted lib files in the same sync
-    # run as their consumers so check-updates targets resolve the shared
-    # module instead of engaging standalone fallbacks.
-    if [ -d "$ROOT/scripts/lib" ]; then
-      for f in "$ROOT/scripts/lib/"*.js "$ROOT/scripts/lib/"*.sh; do
-        [ -e "$f" ] || continue
-        base="$(basename "$f")"
-        known_script_lib "$base" || continue
-        sync_pair "$f" "$TARGET/scripts/lib/$base" "script-lib"
-      done
-    fi
   fi
 
   # templates
@@ -215,25 +196,10 @@ resolve_repo() {
   REPO_RESOLVED="${AUTOAI_REPO:-}"
   if [ -z "$REPO_RESOLVED" ] && command -v git >/dev/null 2>&1 && git -C "$PROJECT" remote get-url origin >/dev/null 2>&1; then
     local url; url="$(git -C "$PROJECT" remote get-url origin)"
-    while [ "${url%/}" != "$url" ]; do url="${url%/}"; done
     case "$url" in
-      *github.com/*|*github.com:*)
-        REPO_RESOLVED="$(printf '%s' "$url" | sed -E 's#.*github\.com[/:]([^/]+/[^/]+)$#\1#')" ;;
+      *github.com/*) REPO_RESOLVED="$(printf '%s' "$url" | sed -E 's#.*github\.com[/:]([^/]+/[^/]+)(\.git)?$#\1#')" ;;
     esac
   fi
-  # Normalize to a bare owner/repo slug (TASK-C7-33): strip trailing slashes
-  # and a trailing .git suffix. The greedy second [^/]+ in the sed above
-  # swallows ".git" itself (the old trailing (\.git)? group could never
-  # match), so the suffix is stripped here instead — this also covers the
-  # AUTOAI_REPO override, which is stripped the same way defensively.
-  # Every REPO_RESOLVED caller expects the slug form (gh api repos/<slug>/…,
-  # gh pr --repo, release archive URL, token-mint --repo); none expects a
-  # .git form (verified by grep of all callers).
-  while [ "${REPO_RESOLVED%/}" != "$REPO_RESOLVED" ]; do REPO_RESOLVED="${REPO_RESOLVED%/}"; done
-  case "$REPO_RESOLVED" in
-    *.git) REPO_RESOLVED="${REPO_RESOLVED%.git}" ;;
-  esac
-  while [ "${REPO_RESOLVED%/}" != "$REPO_RESOLVED" ]; do REPO_RESOLVED="${REPO_RESOLVED%/}"; done
   printf '%s' "$REPO_RESOLVED"
 }
 
