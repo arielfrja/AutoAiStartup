@@ -26,7 +26,13 @@
  *     finite estimate_h and actual_h=null (derived from the ledger per
  *     engine semantics, idempotent). Logs one audit line with
  *     candidates/recorded/failed/starved_left counts (starved_left =
- *     estimated CLOSED tasks still unrecorded after the sweep).
+ *     estimated CLOSED tasks still unrecorded after the sweep). Exit 0
+ *     whenever the sweep EXECUTED: per-task derivation failures are
+ *     counted in the audit line, not treated as hook failure — legacy
+ *     pre-ledger closes are derivation-null by design (Q2 no-backfill)
+ *     and must be audited, not permanently block enforce SKIP (live
+ *     proof 2026-12-13: 7 such tasks on the real board). Exit 1 only on
+ *     a sweep-level error (e.g. calibrate script unresolvable).
  *   ack --project-root P --run-id R
  *     Phase-3 ceremony close (SM acknowledgement): if the pending snapshot
  *     matches this run, appends one `ceremony_ack` row to
@@ -619,7 +625,7 @@ function main(argv) {
       const opts = parseArgs(argv);
       const s = recordCloseSweep(opts.root, { calibratePath: opts.calibratePath || undefined });
       console.log(`[guard] record-close sweep candidates=${s.candidates} recorded=${s.recorded} failed=${s.failed} starved_left=${s.starved_left}`);
-      return s.failed ? 1 : 0;
+      return 0; // executed; per-task derivation failures are audit counts (see header)
     }
     if (mode === 'ack') {
       const opts = parseArgs(argv);
