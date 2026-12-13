@@ -582,6 +582,198 @@ else:
 PY
 }
 
+# ---- TASK-C7-45 IDLE-CEREMONY GUARD (micro_sync only; SM-amended finding criteria) ----
+# Hourly micro_sync on an empty queue used to spawn full opencode agent
+# invocations (battery). Guard: compute FINDINGS from board/ledger/hashes/DAG/
+# quota/telemetry-staleness. ANY finding -> full ceremony (flow below untouched).
+# NO findings -> deterministic hooks only (this guard's DAG result logged,
+# telemetry derive, workload), SKIP line + heartbeat, ZERO agent invocations,
+# exit 0. Bare SPRINT_BACKLOG_REFINEMENT backlog NEVER triggers (it is PO's
+# refinement queue, not micro_sync work). Fail-open: unreadable board, missing
+# workload script, gh unavailable, node guard death => FIRE.
+# Persisted state: .agile_system/micro_guard_state.json (hashes every tick,
+# last_full_micro_at on FIRE, last_derive_at on successful idle derive).
+# Thresholds (exact): stalled ACTIVE >4h w/o ledger transition; quota >=0.80;
+# telemetry derive stale >25h; heartbeat: no full micro >=6h AND any ACTIVE.
+# Placement: after flock (top of file) + $LOG resolved, before Phase-0/1.
+# sprint_cycle NOT guarded this run (its work definition differs).
+if [ "$CEREM" = "micro_sync" ] && [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
+  _g_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  # Shadow-mode rollout (council ruling 2026-12-13, QA 72h governs): default
+  # CEREMONY_GUARD_MODE=shadow — guard evaluates + logs would-fire/would-skip
+  # and runs idle hooks, but full ceremony STILL fires every tick. SKIP
+  # enforcement only when SM sets CEREMONY_GUARD_MODE=enforce after >=72h
+  # shadow ticks with zero contradicted would-skips. Errors fail-open both modes.
+  _g_mode="${CEREMONY_GUARD_MODE:-shadow}"
+  case "$_g_mode" in
+    shadow|enforce) ;;
+    *) echo "[guard] WARN unknown CEREMONY_GUARD_MODE=$_g_mode — defaulting shadow" >>"$LOG"; _g_mode="shadow" ;;
+  esac
+  _g_idle_hooks() { # $1 = SKIP|WOULD-SKIP heartbeat token (deterministic hooks, warn-only)
+    echo "[guard] idle hook: telemetry derive" >>"$LOG"
+    if node "$_g_script_dir/telemetry-derive.js" --project-root "$PROJECT" >>"$LOG" 2>&1; then
+      echo "[guard] idle hook telemetry-derive: ok" >>"$LOG"
+      G_STATE="$PROJECT/.agile_system/micro_guard_state.json" G_NOW="$_g_now" python3 - <<'PY' 2>/dev/null || true
+import json, os
+path = os.environ["G_STATE"]
+try:
+    st = json.load(open(path)); st["last_derive_at"] = os.environ["G_NOW"]
+    tmp = path + ".tmp"; open(tmp, "w").write(json.dumps(st, indent=1) + "\n"); os.rename(tmp, path)
+except Exception: pass
+PY
+    else
+      echo "[guard] idle hook telemetry-derive: WARN failed (warn-only)" >>"$LOG"
+    fi
+    echo "[guard] idle hook: workload-continuity" >>"$LOG"
+    node "$_g_script_dir/workload-continuity.js" --project-root "$PROJECT" >>"$LOG" 2>&1 \
+      || echo "[guard] idle hook workload-continuity: WARN failed (warn-only)" >>"$LOG"
+    echo "$_g_now $1 dag=$_g_dag board=${_g_board:0:12} pr=${_g_pr:0:12} inbox=$_g_inbox active=$_g_active" \
+      >>"$PROJECT/.agile_system/micro_guard_heartbeat.log" 2>/dev/null || true
+  }
+  _g_pr_hash="null"
+  if command -v gh >/dev/null 2>&1; then
+    _g_pr_out="$(cd "$PROJECT" 2>/dev/null && timeout 20 gh pr list --state open --json number,headRefName,title --limit 50 2>/dev/null || true)"
+    if [ -n "$_g_pr_out" ]; then
+      _g_pr_hash="$(printf '%s' "$_g_pr_out" | sha256sum 2>/dev/null | cut -d' ' -f1)"
+      [ -n "$_g_pr_hash" ] || _g_pr_hash="null"
+    fi
+  fi
+  _g_out="$(GUARD_PR_HASH="$_g_pr_hash" node - "$PROJECT" "$_g_script_dir" <<'NODE' 2>/dev/null
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const root = process.argv[2] || '';
+const scriptDir = process.argv[3] || '';
+const now = new Date();
+const findings = [];
+const out = (k, v) => console.log(k + '=' + v);
+let boardRaw = null, board = null, tasks = [];
+try { boardRaw = fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'); board = JSON.parse(boardRaw); tasks = board.tasks || []; }
+catch (e) { findings.push('failopen-board-unreadable'); }
+// board-state hash = projection over (id,state,assignee): ceremony close rewrites
+// board.json meeting stamps (last_meeting*) — file-byte hash would self-trigger every tick.
+const boardHash = board ? crypto.createHash('sha256').update(JSON.stringify(tasks.map(t => [t.id, t.state, t.assignee]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))).digest('hex') : 'none';
+if (!fs.existsSync(path.join(scriptDir, 'workload-continuity.js'))) findings.push('failopen-workload-missing');
+let participants = [];
+try { const st = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/ceremony_state.json'), 'utf8')); participants = st.participants || []; } catch (e) {}
+if (!participants.length) participants = ['sm-agent', 'dev-agent', 'qa-agent', 'tech-lead-agent', 'devops-agent'];
+const ledgerLast = {};
+try {
+  for (const f of fs.readdirSync(path.join(root, '.agile_system/events'))) {
+    if (!f.includes('TASK_STATUS_UPDATED')) continue;
+    try {
+      const ev = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/events', f), 'utf8'));
+      const id = ev.payload && ev.payload.taskId; const ts = Date.parse(ev.timestamp || '');
+      if (id && !isNaN(ts)) ledgerLast[id] = Math.max(ledgerLast[id] || 0, ts);
+    } catch (e) {}
+  }
+} catch (e) {}
+const ACTIVE = new Set(['IN_PROGRESS', 'DEV_EXECUTION']);
+const activeTasks = tasks.filter(t => ACTIVE.has(t.state));
+const partOwned = activeTasks.filter(t => participants.includes(t.assignee));
+if (partOwned.length) findings.push('active-participant:' + partOwned.map(t => t.id).join(','));
+const stalled = activeTasks.filter(t => {
+  const last = ledgerLast[t.id] || Date.parse(t.created || '');
+  return isNaN(last) || (now - last) > 4 * 3600 * 1000;
+});
+if (stalled.length) findings.push('active-stalled:' + stalled.map(t => t.id).join(','));
+let gstate = null;
+try { gstate = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/micro_guard_state.json'), 'utf8')); } catch (e) { gstate = null; }
+const prHash = process.env.GUARD_PR_HASH || 'null';
+let inbox = 0;
+try { inbox = fs.readdirSync(path.join(root, 'docs/feedback/inbox')).filter(f => !f.startsWith('.')).length; } catch (e) { inbox = 0; }
+if (!gstate) { findings.push('first-tick-no-guard-state'); }
+else {
+  if (boardHash !== 'none' && boardHash !== gstate.board_hash) findings.push('hash-board-changed');
+  if (prHash === 'null' || !gstate.pr_hash || gstate.pr_hash === 'null') findings.push('pr-hash-unavailable');
+  else if (prHash !== gstate.pr_hash) findings.push('hash-pr-changed');
+  if (inbox !== (gstate.inbox_count || 0)) findings.push('hash-inbox-changed');
+  const lastFull = Date.parse(gstate.last_full_micro_at || '');
+  if (!isNaN(lastFull) && (now - lastFull) >= 6 * 3600 * 1000 && activeTasks.length) findings.push('heartbeat-6h-active');
+}
+let dag = 'error';
+try {
+  const cands = [path.join(root, 'src/engine/dag-validator.js')];
+  if (scriptDir) cands.push(path.join(scriptDir, '..', 'src/engine', 'dag-validator.js'));
+  const modPath = cands.find(c => fs.existsSync(c));
+  if (!modPath) throw new Error('dag-validator module not found');
+  const { validateTaskDAG } = require(modPath);
+  const mapped = tasks.map(t => ({ id: t.id, depends_on: t.depends_on || [] })).filter(t => t.id);
+  const present = new Set(mapped.map(t => t.id));
+  const dangling = mapped.some(t => (t.depends_on || []).some(d => !present.has(d)));
+  validateTaskDAG(mapped);
+  dag = dangling ? 'invalid' : 'valid';
+} catch (e) { dag = 'invalid'; }
+if (dag === 'invalid') findings.push('dag-invalid');
+let quota = 'null', derivedAt = (gstate && gstate.last_derive_at) || '';
+try {
+  const tel = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/telemetry.json'), 'utf8'));
+  const q = tel.current && tel.current.quota_utilization;
+  if (typeof q === 'number') { quota = String(q); if (q >= 0.80) findings.push('quota-high:' + q); }
+  const da = tel.derivation_meta && tel.derivation_meta.derived_at;
+  if (da) derivedAt = da;
+} catch (e) {}
+if (derivedAt) { const age = now - Date.parse(derivedAt); if (!isNaN(age) && age > 25 * 3600 * 1000) findings.push('telemetry-stale'); }
+out('NOW', now.toISOString());
+out('VERDICT', findings.length ? 'FIRE' : 'SKIP');
+out('FINDINGS', findings.length ? findings.join(';') : 'none');
+out('DAG', dag);
+out('BOARD_HASH', boardHash);
+out('PR_HASH', prHash);
+out('INBOX', inbox);
+out('ACTIVE_N', activeTasks.length);
+out('QUOTA', quota);
+NODE
+)"
+  _g_kv() { printf '%s' "$_g_out" | grep "^$1=" | head -1 | cut -d= -f2-; }
+  _g_verdict="$(_g_kv VERDICT)"; _g_findings="$(_g_kv FINDINGS)"; _g_dag="$(_g_kv DAG)"
+  _g_board="$(_g_kv BOARD_HASH)"; _g_pr="$(_g_kv PR_HASH)"; _g_inbox="$(_g_kv INBOX)"
+  _g_now="$(_g_kv NOW)"; _g_active="$(_g_kv ACTIVE_N)"
+  if [ -z "$_g_verdict" ]; then
+    echo "[guard] WARN guard program failed — fail-open (full ceremony)" | tee -a "$LOG" >&2
+    _g_verdict="FIRE"; _g_findings="failopen-guard-program-failed"; _g_dag="error"
+    _g_board="none"; _g_pr="$_g_pr_hash"; _g_inbox="0"; _g_active="0"; _g_now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+  fi
+  _g_would="would-fire"; [ "$_g_verdict" = "SKIP" ] && _g_would="would-skip"
+  echo "[guard] micro_sync verdict=$_g_verdict mode=$_g_mode would=$_g_would findings=$_g_findings dag=$_g_dag active=$_g_active" >>"$LOG"
+  G_BOARD="$_g_board" G_PR="$_g_pr" G_INBOX="$_g_inbox" G_NOW="$_g_now" G_VERDICT="$_g_verdict" G_MODE="$_g_mode" G_WOULD="$_g_would" \
+  G_STATE="$PROJECT/.agile_system/micro_guard_state.json" python3 - <<'PY' 2>/dev/null || true
+import json, os
+path = os.environ["G_STATE"]; st = {}
+try: st = json.load(open(path))
+except Exception: st = {}
+st["board_hash"] = os.environ["G_BOARD"]; st["pr_hash"] = os.environ["G_PR"]
+try: st["inbox_count"] = int(os.environ["G_INBOX"] or 0)
+except Exception: st["inbox_count"] = 0
+st["last_check_at"] = os.environ["G_NOW"]
+st["guard_mode"] = os.environ.get("G_MODE", "shadow"); st["last_would_verdict"] = os.environ.get("G_WOULD", "")
+if os.environ["G_VERDICT"] == "FIRE": st["last_full_micro_at"] = os.environ["G_NOW"]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+tmp = path + ".tmp"
+open(tmp, "w").write(json.dumps(st, indent=1) + "\n"); os.rename(tmp, path)
+PY
+  _g_ts="$(date +%Y-%m-%d_%H%M)"
+  if [ "$_g_verdict" = "SKIP" ] && [ "$_g_mode" = "enforce" ]; then
+    {
+      echo ""
+      echo "### [SKIP-CEREMONY] micro_sync guard-idle ($_g_ts) mode=enforce findings=none dag=$_g_dag board_hash=${_g_board:0:12} pr_hash=${_g_pr:0:12} inbox=$_g_inbox active=$_g_active"
+      echo "[guard] idle: deterministic hooks only — zero agent invocations"
+    } >>"$LOG"
+    _g_idle_hooks SKIP
+    echo "[ceremony-run] micro_sync guard-idle — skipped agent invocations (findings=none, dag=$_g_dag)" >&2
+    exit 0
+  fi
+  if [ "$_g_verdict" = "SKIP" ]; then
+    {
+      echo ""
+      echo "### [GUARD-SHADOW] micro_sync would-skip ($_g_ts) mode=shadow findings=none dag=$_g_dag board_hash=${_g_board:0:12} pr_hash=${_g_pr:0:12} inbox=$_g_inbox active=$_g_active (enforcing nothing — full ceremony fires)"
+    } >>"$LOG"
+    _g_idle_hooks WOULD-SKIP
+    echo "[ceremony-run] micro_sync guard shadow would-skip logged — full ceremony fires (shadow mode)" >&2
+  fi
+  unset _g_script_dir _g_mode _g_would _g_pr_hash _g_pr_out _g_out _g_verdict _g_findings _g_dag _g_board _g_pr _g_inbox _g_now _g_active _g_ts
+fi
+
 # ---- phase 0: DAG PRE-RUN GUARD (TASK-C7-37, audit R-3; CEO ruling: ADVISORY) ----
 # CEO Cycle-10 ruling (binding): the DAG guard is ADVISORY, never hard-fail.
 # Rationale: 24/7 unattended ceremonies must never halt wholesale on a

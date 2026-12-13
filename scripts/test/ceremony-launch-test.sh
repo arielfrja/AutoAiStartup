@@ -1058,5 +1058,110 @@ check "c7-28-state-includes-active-ceo" $?
 grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
 check "c7-28-ceremony-end-IDLE" $?
 
+# --------------------------------------------------------------------- 21 --
+echo "--- [21] idle-ceremony guard (TASK-C7-45, SM-amended finding criteria) ---"
+GPROJ="$TESTROOT/guard-project"
+GHSTUB_BIN="$TESTROOT/stubbin-guard-gh"; mkdir -p "$GHSTUB_BIN"
+cat > "$GHSTUB_BIN/gh" <<'STUB_EOF'
+#!/bin/sh
+case "$1 $2" in
+  "pr list") echo '[]'; exit 0 ;;
+esac
+exit 1
+STUB_EOF
+chmod +x "$GHSTUB_BIN/gh"
+g_reset_state() { # re-arm IN_SESSION for next tick (guard state persists; lock cleared = elapsed-time between hourly firings, tick1 hook orphans inherit fd9 briefly)
+  rm -f "$GPROJ/.agile_system/ceremony-run.lock" 
+  cat > "$GPROJ/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":["dev-agent","sm-agent"],"log":"docs/meetings/fixture_session.md"}
+JSON
+  printf '# fixture session log\n' > "$GPROJ/docs/meetings/fixture_session.md"
+}
+g_setup() { # $1 = board.json path: fresh guard project (wiping guard state)
+  rm -rf -- "$GPROJ"
+  mkdir -p "$GPROJ/.agile_system/meetings" "$GPROJ/docs/meetings" "$GPROJ/docs/feedback/inbox"
+  cp "$1" "$GPROJ/.agile_system/board.json"
+  g_reset_state
+  : > "$PATH_CAPTURE"
+}
+g_calls() { wc -l < "$PATH_CAPTURE" 2>/dev/null || echo 0; }
+g_tick() { # $1 = guard mode (shadow default)
+  local gm="${1:-shadow}"
+  timeout 120 env -u OPENCODE_BIN CEREMONY_GUARD_MODE="$gm" PATH="$GHSTUB_BIN:$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+    HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+    "$BASH_BIN" "$RUN_SRC" "$GPROJ" micro_sync 2>&1
+}
+g_log() { cat "$GPROJ/docs/meetings/fixture_session.md" 2>/dev/null; }
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+OLD_ISO="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=10)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
+BF="$TESTROOT/gboard-ready.json"
+printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-GR2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" > "$BF"
+
+# (a) READY-only backlog: tick1 first-tick fires + persists state; tick2 SKIP, 0 stub calls, hooks ran
+g_setup "$BF"
+g_tick >/dev/null 2>&1
+[ "$(g_calls)" -ge 1 ]; check "guard-readyonly-tick1-first-tick-fires" $?
+[ -f "$GPROJ/.agile_system/micro_guard_state.json" ]; check "guard-state-written-tick1" $?
+g_reset_state
+_before="$(g_calls)"; g_tick shadow >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "guard-shadow-wouldskip-still-fires" $?
+g_log | grep -q "GUARD-SHADOW] micro_sync would-skip"; check "guard-shadow-wouldskip-logged" $?
+g_log | grep -q "SKIP-CEREMONY"; [ $? -ne 0 ]; check "guard-shadow-no-skip-enforcement" $?
+grep -q "WOULD-SKIP" "$GPROJ/.agile_system/micro_guard_heartbeat.log" 2>/dev/null; check "guard-shadow-heartbeat-appended" $?
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" = "$_before" ]; check "guard-enforce-tick3-zero-stub-calls" $?
+g_log | grep -q "SKIP-CEREMONY"; check "guard-skip-line-in-session-log" $?
+g_log | grep -q "idle hook: workload-continuity"; check "guard-idle-workload-hook-ran" $?
+g_log | grep -q "idle hook telemetry-derive:"; check "guard-idle-derive-hook-ran" $?
+grep -q "SKIP" "$GPROJ/.agile_system/micro_guard_heartbeat.log" 2>/dev/null; check "guard-heartbeat-appended" $?
+
+# (d) board hash changed since last full -> fires once; unchanged again -> skips
+printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-GR2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"},{"id":"TASK-GR3","state":"CLOSED","assignee":"dev-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" "$NOW_ISO" > "$GPROJ/.agile_system/board.json"
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "guard-hashchange-fires" $?
+g_log | grep -q "hash-board-changed"; check "guard-hashchange-finding-logged" $?
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" = "$_before" ]; check "guard-hashstable-skips-again" $?
+
+# (b) ACTIVE task owned by participant -> full ceremony
+printf '{"tasks":[{"id":"TASK-G1","state":"DEV_EXECUTION","assignee":"dev-agent","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"
+g_tick >/dev/null 2>&1
+[ "$(g_calls)" -ge 1 ]; check "guard-active-participant-fires" $?
+g_log | grep -q "active-participant"; check "guard-active-participant-finding" $?
+
+# (c) ACTIVE stalled >4h (ledger transition 10h ago), non-participant owner -> fires
+printf '{"tasks":[{"id":"TASK-G2","state":"DEV_EXECUTION","assignee":"cmo-agent","created":"%s"}]}\n' "$OLD_ISO" > "$BF"
+g_setup "$BF"
+mkdir -p "$GPROJ/.agile_system/events"
+printf '{"eventType":"TASK_STATUS_UPDATED","timestamp":"%s","payload":{"taskId":"TASK-G2","to":"DEV_EXECUTION"}}\n' "$OLD_ISO" > "$GPROJ/.agile_system/events/2026-01-01T00-00-00-000Z-TASK_STATUS_UPDATED-test.json"
+g_tick >/dev/null 2>&1
+[ "$(g_calls)" -ge 1 ]; check "guard-stalled-fires" $?
+g_log | grep -q "active-stalled"; check "guard-stalled-finding" $?
+
+# (e) corrupt board -> fail-open fires + WARN finding
+printf 'not json{\n' > "$BF"
+g_setup "$BF"
+g_tick >/dev/null 2>&1
+[ "$(g_calls)" -ge 1 ]; check "guard-corrupt-board-failopen-fires" $?
+g_log | grep -q "failopen-board-unreadable"; check "guard-corrupt-board-warn-logged" $?
+
+# (f) heartbeat: last full >6h ago + ACTIVE (fresh, non-participant) -> fires despite unchanged hash
+printf '{"tasks":[{"id":"TASK-G3","state":"DEV_EXECUTION","assignee":"cmo-agent","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"
+g_tick >/dev/null 2>&1
+python3 - "$GPROJ/.agile_system/micro_guard_state.json" "$OLD_ISO" <<'PY'
+import json, sys
+p = sys.argv[1]; st = json.load(open(p)); st["last_full_micro_at"] = sys.argv[2]
+open(p, "w").write(json.dumps(st, indent=1) + "\n")
+PY
+g_reset_state
+_before="$(g_calls)"; g_tick >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "guard-heartbeat-6h-fires" $?
+g_log | grep -q "heartbeat-6h-active"; check "guard-heartbeat-finding" $?
+
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
