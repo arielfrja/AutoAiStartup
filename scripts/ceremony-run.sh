@@ -13,6 +13,11 @@
 # Env: CEREMONY_BUDGET_S=<n> -> global deadline budget seconds (default 2400, the
 # generated-wrapper timeout in schedule-ceremonies.sh; TASK-C7-21). CEREMONY_RESERVE_S
 # overrides the closure reserve (default budget/8, clamped to <=300s).
+# Env: CEREMONY_INVOKE_LEDGER=<path> -> per-invoke metrics JSONL (TASK-C7-46,
+# default $PROJECT/.agile_system/events/invoke-ledger.jsonl; schema v1, see the
+# ledger block above invoke_agent). CEREMONY_INVOKE_LEDGER_FAILURES=<path> ->
+# write-failure counter file (default $PROJECT/.agile_system/invoke_ledger_write_failures).
+# CEREMONY_TRIGGER_REASON=<reason> -> validated trigger_reason override for rows.
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 # TASK-C7-34 (audit R-2, docs/strategy/p1-p2-completeness-audit-2026-12-12.md):
@@ -416,6 +421,158 @@ gate4_append_intervention() {
   } >> "$_g_file" 2>/dev/null || true
 }
 
+# ---- TASK-C7-46 invoke ledger (schema v1; council ruling 2026-12-13 §7 fleet-cost gate) ----
+# ONE JSONL row per invoke_agent ATTEMPT (retries included) at
+# $CEREMONY_INVOKE_LEDGER (default $PROJECT/.agile_system/events/invoke-ledger.jsonl
+# — a DIFFERENT stream from the UUID8 .json event ledger in the same dir:
+# event-ledger readers load only *.json, so this file is invisible to them, and
+# it inherits the .agile_system/* gitignore rule (runtime state, never source)).
+# Row (exact field order): {schema:1, ts, invoke_id, ceremony_run_id, ceremony,
+# phase, agent, attempt, trigger_reason, model_tier, wall_s, cpu_s, tokens,
+# result, reply_present}. SEC-03: metadata ONLY — ids/counts/durations/result
+# classes; NEVER prompt/reply/reporter text or secrets (every string field is
+# charset-sanitized; ceremony-launch §22 proves a poison reply string cannot
+# reach a row).
+# Semantics:
+#  - ts = attempt completion time (UTC ISO, result known). invoke_id is stable
+#    across the retries of ONE invoke_agent call (`<run>:inv-<subshell-pid>` —
+#    BASHPID differs per $(invoke_agent) subshell) so attempts group by invoke.
+#  - trigger_reason: validated CEREMONY_TRIGGER_REASON env wins; else
+#    sprint_cycle->sprint, exec_review->exec, micro_sync guard FIRE ->
+#    guard_finding:<first-finding-class> (heartbeat-6h-active -> floor_6h),
+#    micro_sync shadow would-skip -> shadow_would_skip, anything else manual.
+#    The C7-45 guard persists CEREMONY_GUARD_TRIGGER before unsetting locals.
+#  - model_tier = the exact --model route passed to `opencode run` ($MODEL);
+#    ceremony-run applies no tier remapping (escalation-router tiers are
+#    advisory log tags only, TASK-C7-42), so nothing else here is honest.
+#  - cpu_s/tokens are null-not-invented in v1: tokens would be parsed from the
+#    raw --format json NDJSON before parse-reply.py discards it, but no usage
+#    shape is verified on this install (capture point = `$out` in invoke_agent,
+#    pre-parse; a v2 concern), and child rusage is not reliably obtainable for
+#    a timeout+command-substitution child in portable bash. telemetry-derive
+#    propagates nulls (coverage counts + null sums), never zero-fills silently.
+#  - result ∈ reply|no_reply|error_locked|error_other|timeout|gate4_halt|
+#    skipped_budget (timeout = `timeout` rc 124, checked first; error_locked
+#    = the existing "database is locked" stderr predicate; gate4_halt
+#    overrides error_* on the halting attempt). reply_present uses the same
+#    predicate callers apply to the parsed reply (non-empty, != "(no reply)"),
+#    computed read-only per attempt from that attempt's raw output.
+#  - Skipped dispatches: ONLY the in-invoke terminal case writes a row — when
+#    the C7-21 deadline prevents an attempt inside invoke_agent, one
+#    skipped_budget row (wall_s=0, attempt=<would-be>) is written. Caller-level
+#    pre-dispatch skips (per-agent cap, non-participant, RAM-missing, turn-loop
+#    and dispatch budget breaks) are NOT invokes and write NO row in v1: they
+#    have no opencode attempt to measure, and inventing attempt=0 rows at those
+#    sites would corrupt spawns/day. Guard SKIP ticks (C7-45 enforce, zero
+#    invokes) therefore write ZERO rows — the AgentOps invariant, test-asserted.
+#    OPENCODE_DRY_RUN returns before this path and writes nothing (explicit
+#    exclusion: no spend, no attempt).
+#  - Fail-soft: a failed append NEVER fails the ceremony — stderr WARN
+#    `[invoke-ledger] WARN ...` + increment of the single-integer counter file
+#    $CEREMONY_INVOKE_LEDGER_FAILURES (default
+#    $PROJECT/.agile_system/invoke_ledger_write_failures; read-modify-write is
+#    safe under the FD9 whole-ceremony flock + sequential invokes). Retention
+#    v1: none enforced — append-only local file (gitignored); telemetry
+#    derivation recomputes aggregates idempotently from all rows, operators
+#    prune/archive manually if ever needed.
+CEREMONY_INVOKE_LEDGER="${CEREMONY_INVOKE_LEDGER:-$PROJECT/.agile_system/events/invoke-ledger.jsonl}"
+CEREMONY_INVOKE_LEDGER_FAILURES="${CEREMONY_INVOKE_LEDGER_FAILURES:-$PROJECT/.agile_system/invoke_ledger_write_failures}"
+CEREMONY_RUN_ID="run-${RUN_START_EPOCH:-0}-$$"
+CEREMONY_INVOKE_PHASE="${CEREMONY_INVOKE_PHASE:-invoke}"
+CEREMONY_GUARD_TRIGGER="${CEREMONY_GUARD_TRIGGER:-}"
+case "${CEREMONY_TRIGGER_REASON:-}" in
+  ''|floor_6h|sprint|exec|manual|shadow_would_skip|guard_finding:[a-z0-9]*) ;;
+  *) echo "[ceremony-run] WARN invalid CEREMONY_TRIGGER_REASON='${CEREMONY_TRIGGER_REASON:-}' — deriving trigger_reason instead (TASK-C7-46)" >&2 ;;
+esac
+
+_ledger_clean() { # value -> charset-safe token (bash pattern substitution, no fork)
+  local _v="${1:-}"
+  _v="${_v//[^A-Za-z0-9_.:@\/-]/_}"
+  printf '%s' "$_v"
+}
+
+invoke_trigger_reason() { # -> trigger_reason for ledger rows (validated env wins)
+  local _t="${CEREMONY_TRIGGER_REASON:-}"
+  case "$_t" in
+    floor_6h|sprint|exec|manual|shadow_would_skip) printf '%s' "$_t"; return 0 ;;
+    guard_finding:[a-z0-9]*)
+      case "${_t#guard_finding:}" in
+        [a-z0-9]*) printf '%s' "$_t"; return 0 ;;
+      esac
+      ;;
+  esac
+  case "${CEREM:-$NAME}" in
+    sprint_cycle) printf 'sprint' ;;
+    exec_review) printf 'exec' ;;
+    micro_sync)
+      case "${CEREMONY_GUARD_TRIGGER:-}" in
+        '') printf 'manual' ;;
+        *) printf '%s' "$CEREMONY_GUARD_TRIGGER" ;;
+      esac
+      ;;
+    *) printf 'manual' ;;
+  esac
+}
+
+_now_us() { # -> epoch microseconds (EPOCHREALTIME when available, else SECONDS)
+  local _e="${EPOCHREALTIME:-}"
+  case "$_e" in
+    *.*)
+      local _sec="${_e%%.*}" _frac="${_e##*.}"
+      case "$_frac" in ''|*[!0-9]*) _frac=0 ;; esac
+      while [ "${#_frac}" -lt 6 ]; do _frac="${_frac}0"; done
+      _frac="${_frac:0:6}"
+      printf '%s' $((_sec * 1000000 + 10#${_frac:-0}))
+      ;;
+    *) printf '%s' $((SECONDS * 1000000)) ;;
+  esac
+}
+
+_invoke_wall_s() { # t0_us t1_us -> wall seconds as decimal string (ms precision)
+  local _d=$(($2 - $1))
+  [ "$_d" -lt 0 ] && _d=0
+  printf '%d.%03d' $((_d / 1000000)) $(((_d % 1000000) / 1000))
+}
+
+invoke_ledger_note_failure() { # increment the single-integer write-failure counter (fail-soft)
+  local _cf="${CEREMONY_INVOKE_LEDGER_FAILURES:-}" _n=0
+  [ -n "$_cf" ] || return 0
+  if [ -f "$_cf" ]; then _n="$(cat "$_cf" 2>/dev/null || echo 0)"; fi
+  case "$_n" in ''|*[!0-9]*) _n=0 ;; esac
+  while [ "${#_n}" -gt 1 ] && [ "${_n#0}" != "$_n" ]; do _n="${_n#0}"; done
+  printf '%s\n' $((_n + 1)) > "$_cf" 2>/dev/null || true
+  return 0
+}
+
+invoke_ledger_write() { # agent attempt result reply_present wall_s invoke_id (always rc 0)
+  local _agent="${1:-unknown}" _attempt="${2:-0}" _result="${3:-no_reply}" _rp="${4:-0}" _wall="${5:-0}" _inv="${6:-${CEREMONY_RUN_ID}:inv-${BASHPID:-0}}"
+  case "$_attempt" in ''|*[!0-9]*) _attempt=0 ;; esac
+  case "$_rp" in 1) _rp=true ;; *) _rp=false ;; esac
+  case "$_wall" in ''|*[!0-9.]*) _wall=0 ;; esac
+  local _ts _line
+  _ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '1970-01-01T00:00:00Z')"
+  _line="$(printf '{"schema":1,"ts":"%s","invoke_id":"%s","ceremony_run_id":"%s","ceremony":"%s","phase":"%s","agent":"%s","attempt":%s,"trigger_reason":"%s","model_tier":"%s","wall_s":%s,"cpu_s":null,"tokens":null,"result":"%s","reply_present":%s}' \
+    "$_ts" \
+    "$(_ledger_clean "$_inv")" \
+    "$(_ledger_clean "$CEREMONY_RUN_ID")" \
+    "$(_ledger_clean "${CEREM:-$NAME}")" \
+    "$(_ledger_clean "${CEREMONY_INVOKE_PHASE:-invoke}")" \
+    "$(_ledger_clean "$_agent")" \
+    "$_attempt" \
+    "$(_ledger_clean "$(invoke_trigger_reason)")" \
+    "$(_ledger_clean "${MODEL:-unknown}")" \
+    "$_wall" \
+    "$(_ledger_clean "$_result")" \
+    "$_rp")" || _line=""
+  [ -n "$_line" ] || return 0
+  mkdir -p "$(dirname -- "$CEREMONY_INVOKE_LEDGER")" 2>/dev/null || true
+  if ! printf '%s\n' "$_line" >> "$CEREMONY_INVOKE_LEDGER" 2>/dev/null; then
+    echo "[invoke-ledger] WARN write failed (ceremony continues): ledger=$CEREMONY_INVOKE_LEDGER agent=$(printf '%s' "$_agent" | tr -cd 'A-Za-z0-9_-') attempt=$_attempt result=$_result" >&2
+    invoke_ledger_note_failure || true
+  fi
+  return 0
+}
+
 # invoke one agent via CLI, capture reply text (retries transient provider 503s)
 invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate-4 halt
   local agent="$1" prompt="$2"
@@ -423,6 +580,9 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
     echo "[dry-run:$agent] Acknowledged. Done: reviewed shared context. Doing: aligned with ceremony plan. Blocked: none."
     return 0
   fi
+  # TASK-C7-46: one invoke_id per invoke_agent CALL, stable across its retries
+  # (expanded here, in this subshell's body — BASHPID is this call's subshell).
+  local _ledger_invoke_id="${CEREMONY_RUN_ID}:inv-${BASHPID:-$$}"
   # Log stderr so provider/network errors (e.g. socket closed) are visible instead of hidden.
   local errlog="${CEREMONY_ERRLOG:-$PROJECT/.agile_system/ceremony-run.err}"
   local out="" attempt=0
@@ -444,14 +604,40 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
     # left, and backoff sleeps below count against the same SECONDS window
     # — elapsed is never reset by a retry.
     local _win="$(budget_window_remaining)"
-    if [ "$_win" -le 0 ]; then budget_log_exhausted "$agent attempt=$attempt"; break; fi
+    if [ "$_win" -le 0 ]; then
+      budget_log_exhausted "$agent attempt=$attempt"
+      # TASK-C7-46: terminal in-invoke skip row (attempt never dispatched).
+      invoke_ledger_write "$agent" "$attempt" "skipped_budget" 0 "0" "$_ledger_invoke_id" || true
+      break
+    fi
     local _attempt_timeout="$AGENT_TIMEOUT"
     [ "$_attempt_timeout" -gt "$_win" ] && _attempt_timeout="$_win"
     local _err_before=0
     [ -f "$errlog" ] && _err_before=$(wc -c < "$errlog" 2>/dev/null || echo 0)
+    local _t0_us="$(_now_us)"
     out="$(timeout "$_attempt_timeout" env -u LD_PRELOAD $OPENCODE run $OPENCODE_EXTRA --agent "$agent" --format json --auto "$prompt" 2>>"$errlog")"
+    local _call_rc=$?
+    local _t1_us="$(_now_us)"
+    local _wall_s="$(_invoke_wall_s "$_t0_us" "$_t1_us")"
     local _seg=""
     if [ -f "$errlog" ]; then _seg="$(tail -c +$((_err_before+1)) "$errlog" 2>/dev/null || true)"; fi
+    # TASK-C7-46: per-attempt parsed-reply predicate (identical to the caller
+    # predicate on the final reply; read-only — stdout parse below unchanged)
+    # + preliminary result class. The ledger row itself is written once per
+    # attempt at the branch points below (gate4_halt overrides error_* there).
+    local _att_reply="$(printf '%s\n' "$out" | python3 "$(dirname "$0")/parse-reply.py" 2>/dev/null || true)"
+    local _reply_present=0
+    if [ -n "$_att_reply" ] && [ "$_att_reply" != "(no reply)" ]; then _reply_present=1; fi
+    local _result="error_other"
+    if [ "$_call_rc" = "124" ]; then
+      _result="timeout"
+    elif [ -n "$out" ] && [ "$_reply_present" = "1" ]; then
+      case "$out" in *'"type":"error"'*) _result="error_other" ;; *) _result="reply" ;; esac
+    elif [ -n "$out" ]; then
+      case "$out" in *'"type":"error"'*) _result="error_other" ;; *) _result="no_reply" ;; esac
+    else
+      case "$_seg" in *"database is locked"*) _result="error_locked" ;; *) _result="error_other" ;; esac
+    fi
     # (--auto above: non-interactive bash perms would otherwise be auto-rejected -> agents error -> no reply)
     case "$out" in
       *'"type":"error"'*|"") 
@@ -522,6 +708,9 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
           echo "[ceremony-run] GATE4_HALTED: $agent task=$_gate_task failures=$attempt — subsystem halt (TASK-C7-38): stopping retries for this invocation, ceremony continues with other agents" >&2
           { echo ""; echo "### [GATE4_HALTED] $agent task=$_gate_task failures=$attempt"; echo ""; echo "**Gate-4 subsystem halt (TASK-C7-38): $agent stopped retrying after $attempt consecutive failures — subsystem paused, ceremony continued with other agents. See docs/strategy/user_intervention_needed.md.**"; } >> "$LOG" 2>/dev/null || true
           gate4_append_intervention "$agent" "${CEREM:-$NAME}" "$_gate_task" "$attempt" "$_gate_err"
+          # TASK-C7-46: the halting attempt's row is gate4_halt (overrides error_*)
+          _result="gate4_halt"
+          invoke_ledger_write "$agent" "$attempt" "$_result" "$_reply_present" "$_wall_s" "$_ledger_invoke_id" || true
           break
         fi
         local _slp="${CEREMONY_RETRY_SLEEP:-15}"
@@ -533,12 +722,21 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
         if [ "$attempt" -lt "$_retries" ]; then
           if [ "$(budget_window_remaining)" -le "$_slp" ]; then
             budget_log_exhausted "$agent retry-backoff attempt=$attempt"
+            # TASK-C7-46: this failed attempt still gets its row (error_*);
+            # budget only stops FURTHER retries (no skipped_budget row here).
+            invoke_ledger_write "$agent" "$attempt" "$_result" "$_reply_present" "$_wall_s" "$_ledger_invoke_id" || true
             break
           fi
           sleep "$_slp"
         fi
+        # TASK-C7-46: failed attempt row (retry continues or retries exhausted)
+        invoke_ledger_write "$agent" "$attempt" "$_result" "$_reply_present" "$_wall_s" "$_ledger_invoke_id" || true
         ;;
-      *) break ;;
+      *)
+        # TASK-C7-46: dispatched attempt row (reply / no_reply / timeout w/ text)
+        invoke_ledger_write "$agent" "$attempt" "$_result" "$_reply_present" "$_wall_s" "$_ledger_invoke_id" || true
+        break
+        ;;
     esac
   done
   printf '%s\n' "$out" | python3 "$(dirname "$0")/parse-reply.py"
@@ -771,6 +969,22 @@ PY
     _g_idle_hooks WOULD-SKIP
     echo "[ceremony-run] micro_sync guard shadow would-skip logged — full ceremony fires (shadow mode)" >&2
   fi
+  # TASK-C7-46: persist the trigger_reason classification for ledger rows
+  # (inherited by invoke_agent subshells; the _g_* locals are unset below).
+  # FIRE -> guard_finding:<first-finding-class> (heartbeat-6h-active -> floor_6h);
+  # shadow SKIP (ceremony still fires) -> shadow_would_skip. Enforce-mode SKIP
+  # exits above and never reaches this — zero invokes, zero ledger rows.
+  if [ "$_g_verdict" = "SKIP" ]; then
+    CEREMONY_GUARD_TRIGGER="shadow_would_skip"
+  else
+    _g_first="$(printf '%s' "$_g_findings" | cut -d';' -f1 | cut -d: -f1)"
+    case "$_g_first" in
+      heartbeat-6h-active) CEREMONY_GUARD_TRIGGER="floor_6h" ;;
+      ''|none) CEREMONY_GUARD_TRIGGER="manual" ;;
+      *) CEREMONY_GUARD_TRIGGER="guard_finding:$_g_first" ;;
+    esac
+    unset _g_first
+  fi
   unset _g_script_dir _g_mode _g_would _g_pr_hash _g_pr_out _g_out _g_verdict _g_findings _g_dag _g_board _g_pr _g_inbox _g_now _g_active _g_ts
 fi
 
@@ -990,6 +1204,8 @@ fi
   echo "- Rules: structured updates only (Done/Doing/Blocked); append under '### <name> (HH:MM)'; tag '@peer' to hand off."
 } >> "$LOG"
 
+# TASK-C7-46: ledger phase tags (inherited by invoke_agent subshells)
+CEREMONY_INVOKE_PHASE="open"
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
 OPEN="$(invoke_agent "$LEADER" "You are the qa-agent running a QA ceremony to test whether AutoAiStartup agents communicate in real-time. Pick ONE game from this pool:
 $QA_GAMES
@@ -1006,6 +1222,7 @@ fi
 TURNS=0
 declare -A AGENT_TURNS
 LEADER_ROUNDS=0
+CEREMONY_INVOKE_PHASE="turn"
 while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
   TURNS=$((TURNS+1))
   # TASK-C7-21: at/past deadline-reserve stop dispatching NEW turns (incl.
@@ -1090,12 +1307,14 @@ echo "[ceremony-run] CLOSURE: $LEADER synthesizes summary + actions"
 # for. Cheap local hooks below (estimation record-close, telemetry,
 # workload) fire regardless of budget state, after this invoke returns.
 CEREMONY_INVOKE_MODE="closure"
+CEREMONY_INVOKE_PHASE="closure"
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
 CLOSE="$(invoke_agent "$LEADER" "You are the qa-agent. Read the FULL shared context at $LOG (the social game just played). Assess the inter-agent communication: did each agent answer their @mention, stay in character, build on the previous message, and hand off cleanly to the next? Reply with EXACTLY one line: 'QA_VERDICT: WORKS' if the chain flowed well, or 'QA_VERDICT: FAIL <short reason>' if agents missed mentions, replied empty, or broke the chain.")"
 else
 CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON. $DAG_DISPATCH_NOTE Do not create actions for SKIPPED_THIS_CEREMONY tasks.")"
 fi
 CEREMONY_INVOKE_MODE="normal"
+CEREMONY_INVOKE_PHASE="invoke"
 python3 - "$BOARD" "$CLOSE" "$(date +%Y-%m-%d_%H%M)" <<'PY'
 import json,re,sys
 p,close,closed=sys.argv[1:4]
@@ -1227,6 +1446,7 @@ PY
     *)
       QA_RESULT="FAIL"
       echo "[ceremony-run] QA VERDICT: FAIL — delegating back to developer"
+      CEREMONY_INVOKE_PHASE="qa_fix"
       FIX="$(invoke_agent "dev-agent" "You are the dev-agent. The qa-agent reports the ceremony FAILED: $CLOSE. Analyze the shared context at $LOG and the ceremony engine behavior; reply with CONCRETE fixes so agent-to-agent communication works (mention handling, reply quality, hand-offs). Return ONLY your fix recommendations, 3-5 bullet points.")"
       if [ -n "$FIX" ] && [ "$FIX" != "(no reply)" ]; then
         ctx_append "dev-agent" "**[qa fix]** $FIX"
@@ -1256,6 +1476,7 @@ else
 fi
 
 # ---- phase 4: DISPATCH — each participant pulls info into own RAM --
+CEREMONY_INVOKE_PHASE="dispatch"
 IFS='|' read -ra PARR <<< "$PARTICIPANTS"
 # TASK-C7-37: sequence Phase-4 dispatch by the pre-run DAG plan — participants
 # owning earlier ready tasks (topologicalSort order) dispatch first; ties and

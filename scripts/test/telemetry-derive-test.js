@@ -340,6 +340,111 @@ console.log('[7] shared event-ledger (TASK-C7-44): parity, standalone fallback, 
   }
 }
 
+// ---------------------------------------------------------------- [10] TASK-C7-46 invoke ledger daily derivation
+console.log('[10] invoke-ledger derivation (TASK-C7-46): daily aggregates, trigger split, null propagation');
+{
+  // Pure-unit aggregation over fixture rows (schema v1 shape, verbatim fields).
+  const row = (o) => ({
+    schema: 1, ts: '2026-12-11T10:00:00.000Z', invoke_id: 'run-x:inv-1', ceremony_run_id: 'run-x',
+    ceremony: 'micro_sync', phase: 'turn', agent: 'dev-agent', attempt: 1,
+    trigger_reason: 'guard_finding:active-participant', model_tier: 'opencode/deepseek-v4.1-flash-free',
+    wall_s: 1, cpu_s: null, tokens: null, result: 'reply', reply_present: true, ...o,
+  });
+  const unitRows = [
+    row({ wall_s: 1.5, tokens: 120 }),
+    row({ attempt: 2, wall_s: 0.5, result: 'no_reply', reply_present: false }),
+    row({ ceremony: 'exec_review', trigger_reason: 'exec', wall_s: 2, cpu_s: 0.25, tokens: 80 }),
+    row({ ts: '2026-12-12T09:00:00.000Z', trigger_reason: 'floor_6h', wall_s: 3, result: 'timeout', reply_present: false }),
+    row({ ts: '2026-12-12T10:00:00.000Z', trigger_reason: 'shadow_would_skip', wall_s: 1 }),
+    row({ schema: 2 }),
+    { schema: 1, ceremony: 'micro_sync', agent: 'dev-agent', result: 'reply', wall_s: 1 }, // no ts -> invalid
+  ];
+  const st = derive.computeInvokeLedgerStats(unitRows);
+  ok('[C7-46] unit: total_spawns=5 (schema2+invalid excluded)', st.total_spawns === 5);
+  ok('[C7-46] unit: skipped counts (schema=1, invalid=1)', st.skipped_schema === 1 && st.skipped_invalid === 1);
+  ok('[C7-46] unit: total_wall_s=8 replies=3 reply_rate=0.6', st.total_wall_s === 8 && st.total_replies === 3 && st.reply_rate === 0.6);
+  ok('[C7-46] unit: cpu sum=0.25 with coverage 1 (nulls not zero-filled)', st.cpu_s === 0.25 && st.rows_with_cpu_s === 1);
+  ok('[C7-46] unit: tokens sum=200 with coverage 2', st.tokens === 200 && st.rows_with_tokens === 2);
+  ok('[C7-46] unit: by_result exact', eq(st.by_result, { no_reply: 1, reply: 3, timeout: 1 }));
+  const day11 = st.days['2026-12-11'];
+  ok('[C7-46] unit: day1 spawns=3 wall=4 replies=2 rate=0.6667',
+    day11.spawns === 3 && day11.wall_s === 4 && day11.replies === 2 && day11.reply_rate === 0.6667);
+  ok('[C7-46] unit: day1 by_ceremony split (micro 2/0.5, exec 1/1)',
+    day11.by_ceremony.micro_sync.spawns === 2 && day11.by_ceremony.micro_sync.reply_rate === 0.5
+    && day11.by_ceremony.exec_review.spawns === 1 && day11.by_ceremony.exec_review.reply_rate === 1);
+  ok('[C7-46] unit: day1 by_trigger_reason guard_finding class',
+    day11.by_trigger_reason['guard_finding:active-participant'].spawns === 2
+    && day11.by_trigger_reason.exec.spawns === 1);
+  ok('[C7-46] unit: day1 combined ceremony|trigger key',
+    day11.by_ceremony_trigger_reason['micro_sync|guard_finding:active-participant'].wall_s === 2);
+  const day12 = st.days['2026-12-12'];
+  ok('[C7-46] unit: day2 floor_6h + shadow_would_skip buckets',
+    day12.by_trigger_reason.floor_6h.spawns === 1 && day12.by_trigger_reason.floor_6h.reply_rate === 0
+    && day12.by_trigger_reason.shadow_would_skip.reply_rate === 1);
+  ok('[C7-46] unit: day2 null cpu/tokens propagate (sums null, rates intact)',
+    day12.cpu_s === null && day12.tokens === null && day12.rows_with_cpu_s === 0 && day12.rows_with_tokens === 0
+    && day12.spawns === 2 && day12.reply_rate === 0.5);
+  ok('[C7-46] unit: latest_day + empty-input null honesty',
+    st.latest_day === '2026-12-12'
+    && derive.computeInvokeLedgerStats([]).reply_rate === null
+    && derive.computeInvokeLedgerStats([]).cpu_s === null
+    && derive.computeInvokeLedgerStats([]).tokens === null
+    && derive.computeInvokeLedgerStats([]).latest_day === null);
+
+  // Integration: fixture project root with the ledger file + counter + a STALE
+  // quota snapshot (0.95 @2026-08-04 must never surface as current).
+  const fix10 = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-c746-'));
+  try {
+    writeJson(fix10, '.agile_system/board.json', { tasks: [{ id: 'X1', type: 'task', state: 'CLOSED', assignee: 'dev-agent' }] });
+    writeJson(fix10, '.agile_system/system_snapshot.json', { quota_utilization: 0.95, saved_at: '2026-08-04_1039' });
+    const ledgerDir = path.join(fix10, '.agile_system', 'events');
+    fs.mkdirSync(ledgerDir, { recursive: true });
+    const lines = unitRows.slice(0, 5).map((r) => JSON.stringify(r));
+    lines.push(JSON.stringify(unitRows[5])); // schema 2
+    lines.push('{broken json'); // corrupt line
+    lines.push(JSON.stringify(unitRows[6])); // invalid (no ts)
+    fs.writeFileSync(path.join(ledgerDir, 'invoke-ledger.jsonl'), lines.join('\n') + '\n');
+    fs.writeFileSync(path.join(fix10, '.agile_system', 'invoke_ledger_write_failures'), '7\n');
+    const d10 = derive.deriveTelemetry({ root: fix10, now: NOW, noGh: true });
+    const inv = d10.telemetry.current.invoke_ledger;
+    ok('[C7-46] integration: current.invoke_ledger totals (5 spawns, wall 8, rate 0.6)',
+      inv.total_spawns === 5 && inv.total_wall_s === 8 && inv.reply_rate === 0.6);
+    ok('[C7-46] integration: days bucketed 2026-12-11/12 with trigger split',
+      inv.days['2026-12-11'].spawns === 3 && inv.days['2026-12-12'].spawns === 2
+      && inv.days['2026-12-12'].by_trigger_reason.floor_6h.spawns === 1);
+    ok('[C7-46] integration: write_failures counter read (7)', inv.write_failures === 7);
+    ok('[C7-46] integration: quota stale never current (source stale_snapshot, utilization null, status unavailable)',
+      inv.quota.source === 'stale_snapshot' && inv.quota.utilization === null && inv.quota.status === 'unavailable'
+      && inv.quota.observed_at === '2026-08-04T10:39:00.000Z');
+    const g10 = d10.telemetry.derivation_meta.groups.invoke_ledger;
+    ok('[C7-46] integration: derivation_meta group provenance + skip counts',
+      g10.file_present === true && g10.rows === 7 && g10.corrupt_lines === 1
+      && g10.skipped_schema === 1 && g10.skipped_invalid === 1 && g10.write_failures === 7);
+    ok('[C7-46] integration: summary line carries invoke aggregates',
+      d10.summary.includes('invoke_spawns=5') && d10.summary.includes('invoke_wall_s=8') && d10.summary.includes('invoke_reply_rate=0.6'));
+    // Idempotent: same inputs + same --now -> identical invoke_ledger object.
+    const d10b = derive.deriveTelemetry({ root: fix10, now: NOW, noGh: true });
+    ok('[C7-46] integration: idempotent re-derivation', eq(d10b.telemetry.current.invoke_ledger, inv));
+    // Absent counter file -> write_failures null (not 0).
+    fs.rmSync(path.join(fix10, '.agile_system', 'invoke_ledger_write_failures'));
+    const d10c = derive.deriveTelemetry({ root: fix10, now: NOW, noGh: true });
+    ok('[C7-46] integration: absent counter -> write_failures null',
+      d10c.telemetry.current.invoke_ledger.write_failures === null);
+    // CLI dry-run still writes nothing and plans the new key (write once first).
+    const cliReal = runCli(['--project-root', fix10, '--now', NOW, '--no-gh']);
+    ok('[C7-46] integration: CLI real run exit 0 + writes invoke_ledger',
+      cliReal.status === 0
+      && JSON.parse(fs.readFileSync(path.join(fix10, '.agile_system', 'telemetry.json'), 'utf8')).current.invoke_ledger.total_spawns === 5);
+    const before10 = fs.readFileSync(path.join(fix10, '.agile_system', 'telemetry.json'), 'utf8');
+    const cli10 = runCli(['--project-root', fix10, '--now', NOW, '--no-gh', '--dry-run']);
+    ok('[C7-46] integration: CLI dry-run exit 0 + plan mentions invoke_ledger + no write',
+      cli10.status === 0 && (cli10.stdout || '').includes('invoke_ledger:')
+      && fs.readFileSync(path.join(fix10, '.agile_system', 'telemetry.json'), 'utf8') === before10);
+  } finally {
+    try { fs.rmSync(fix10, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+}
+
 // ---------------------------------------------------------------- cleanup + verdict
 for (const d of [fix, fix2, emptyRoot, hookProj, hookProj2]) {
   try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
