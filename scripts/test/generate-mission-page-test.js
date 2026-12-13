@@ -272,6 +272,54 @@ try {
   ok(`${section8Mode} page external URL count == ${expectedHttps} (derived from SSOT)`,
     countOccurrences(liveHtml, 'https://') === expectedHttps);
   ok(`${section8Mode} page identifies as mission`, /mission/i.test(liveHtml));
+
+  console.log('[9] guard status strip (TASK-C7-47): receipt fields render at top; absent receipt renders STALE');
+  {
+    // No receipt in the fixture root -> STALE strip, static (deterministic).
+    const stripHtml = fs.readFileSync(defaultOut, 'utf8');
+    ok('strip section present without receipt', stripHtml.includes('id="guard-strip"'));
+    ok('strip verdict STALE without receipt', stripHtml.includes('verdict=<strong>STALE</strong>'));
+    ok('strip pull FAIL without receipt', stripHtml.includes('pull=FAIL'));
+    ok('strip precedes the header (top of page)',
+      stripHtml.indexOf('id="guard-strip"') < stripHtml.indexOf('<header>'));
+    // Fixture receipt -> strip renders its exact metadata fields.
+    writeJson(fixture, '.agile_system/guard_receipt.json', {
+      ts: '2026-12-13T10:00:00.000Z', mode: 'enforce', pull_ok: true,
+      fetched_board_hash: 'abc123', findings: [], hooks_ran: ['dag'],
+      verdict: 'would_skip', action: 'skip', strip_verdict: 'SKIP',
+      next_floor_due: '2026-12-13T16:00:00.000Z',
+    });
+    writeJson(fixture, '.agile_system/micro_guard_state.json',
+      { last_full_micro_at: '2026-12-13T10:00:00.000Z' });
+    const rStrip = runGen(fixture, path.join(fixture, 'strip.html'));
+    ok('strip run exit 0', rStrip.status === 0);
+    const strip2 = fs.readFileSync(path.join(fixture, 'strip.html'), 'utf8');
+    ok('strip generated_at == receipt ts', strip2.includes('generated_at=<time>2026-12-13T10:00:00.000Z</time>'));
+    ok('strip verdict SKIP from receipt', strip2.includes('verdict=<strong>SKIP</strong>'));
+    ok('strip findings none', strip2.includes('findings=none'));
+    ok('strip pull OK', strip2.includes('pull=OK'));
+    ok('strip next_floor_due from receipt', strip2.includes('next_floor_due=2026-12-13T16:00:00.000Z'));
+    // Findings classes render (metadata only); a would_skip+fire receipt derives FULL.
+    writeJson(fixture, '.agile_system/guard_receipt.json', {
+      ts: '2026-12-13T11:00:00.000Z', mode: 'shadow', pull_ok: false,
+      findings: [{ id: 'x1', class: 'churn_spike', source: 'inbox', entity_refs: [] },
+        { id: 'x2', class: 'acceptance_ready', source: 'board', entity_refs: ['T-9'] }],
+      verdict: 'fire', action: 'fire',
+    });
+    const rStrip2 = runGen(fixture, path.join(fixture, 'strip2.html'));
+    ok('strip2 run exit 0', rStrip2.status === 0);
+    const strip3 = fs.readFileSync(path.join(fixture, 'strip2.html'), 'utf8');
+    ok('strip verdict FINDING derived from findings', strip3.includes('verdict=<strong>FINDING</strong>'));
+    ok('strip lists finding classes', strip3.includes('findings=churn_spike, acceptance_ready'));
+    ok('strip pull FAIL', strip3.includes('pull=FAIL'));
+    ok('strip next_floor_due falls back to last_full+6h',
+      strip3.includes('next_floor_due=2026-12-13T16:00:00.000Z'));
+    // Re-run with the same receipt is byte-identical (determinism preserved).
+    const rStrip3 = runGen(fixture, path.join(fixture, 'strip3.html'));
+    ok('strip re-run exit 0', rStrip3.status === 0);
+    ok('strip output byte-identical on re-run',
+      fs.readFileSync(path.join(fixture, 'strip2.html')).equals(fs.readFileSync(path.join(fixture, 'strip3.html'))));
+  }
 } finally {
   for (const d of tmpRoots) {
     try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) { /* best-effort cleanup */ }

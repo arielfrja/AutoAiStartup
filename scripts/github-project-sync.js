@@ -362,6 +362,32 @@ function classifyPullItems(board, items) {
   return { mapped, unmapped, duplicates };
 }
 
+// Board projection hash (TASK-C7-47): identical construction to the
+// ceremony guard's board hash in scripts/lib/guard-v2.js — [id,state,
+// assignee] triples sorted by id, sha256 of the JSON projection. Meeting
+// stamps and raw file bytes are never hashed (ceremony close rewrites
+// last_meeting_* keys and would self-trigger).
+function boardProjectionHash(tasks) {
+  const proj = (tasks || []).map(t => [t.id, t.state, t.assignee])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return crypto.createHash('sha256').update(JSON.stringify(proj)).digest('hex');
+}
+
+// Fetched board hash: the projection hash of the board AS IT WOULD LOOK
+// after applying this fetch (mapped status changes only; assignees and
+// backfilled number fields are outside the projection). The guard's
+// positive receipt compares it against the re-read local board hash:
+// equal == the dry-run pull shows no mirror drift.
+function fetchedBoardHash(board, items) {
+  const tasks = (board.tasks || []).map(t => ({ ...t }));
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  for (const ch of planPullChanges(board, items)) {
+    const t = byId.get(ch.taskId);
+    if (t) t.state = ch.to;
+  }
+  return boardProjectionHash(tasks);
+}
+
 function planPullChanges(board, items) {
   const byId = new Map((board.tasks || []).map(t => [t.id, t]));
   const { mapped } = classifyPullItems(board, items);
@@ -727,6 +753,10 @@ async function main(argv) {
       const pn = Number(process.env.AUTOAI_GH_PROJECT_NUMBER || mapping.project.number || 0) || null;
       if (!pn) { console.log('[dry-run][pull] project number unset — cannot fetch; no changes planned, no events emitted.'); return 0; }
       const items = fetchProjectItems(mapping, pn);
+      // Machine-readable fetched hash for the guard-v2 positive receipt
+      // (TASK-C7-47): hash of the would-be board projection after this
+      // fetch. Metadata only — no item content crosses this line.
+      console.log(`[dry-run][pull] fetched_hash=${fetchedBoardHash(board, items)}`);
       const changes = planPullChanges(board, items);
       console.log(`[dry-run][pull] would change ${changes.length} task(s): ${changes.map(c => `${c.taskId}:${c.from}->${c.to}`).join(', ') || '(none)'}`);
       const bfs = planPullBackfills(board, items);
@@ -802,4 +832,4 @@ if (require.main === module) {
     .catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
 }
 
-module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, classifyPullItems, issueUrlLine, numberFieldWrites, planPullBackfills, fetchProjectItems, findExistingIssue, findViaSearch, findIssueByMarker, listAutoaiIssues, buildIssueIndex, applyPlan, writeBoardAtomic, _ledgerLib: ledgerLib };
+module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, boardProjectionHash, fetchedBoardHash, classifyPullItems, issueUrlLine, numberFieldWrites, planPullBackfills, fetchProjectItems, findExistingIssue, findViaSearch, findIssueByMarker, listAutoaiIssues, buildIssueIndex, applyPlan, writeBoardAtomic, _ledgerLib: ledgerLib };

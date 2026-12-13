@@ -14,7 +14,7 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, classifyPullItems, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills, findExistingIssue, findIssueByMarker, listAutoaiIssues, buildIssueIndex, applyPlan, _ledgerLib } =
+const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, boardProjectionHash, fetchedBoardHash, classifyPullItems, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills, findExistingIssue, findIssueByMarker, listAutoaiIssues, buildIssueIndex, applyPlan, _ledgerLib } =
   require('../github-project-sync.js');
 const { execFileSync: execSync } = require('child_process');
 
@@ -449,6 +449,37 @@ console.log('[13] TASK-C7-51: exact-listing lookup (search-lag) + pull classific
         r2.created === 0 && r2.updated === 1 && lagCreated === 1 && lagIssues.length === 1);
       ok('[C7-51] applyPlan lookup never used search', lagSearch === 0);
     } finally { fs.rmSync(tmp13, { recursive: true, force: true }); }
+  }
+  // -- TASK-C7-47 fetched_board_hash: projection of the would-be board
+  //    after applying the fetch; equals the local board projection hash
+  //    iff the fetch shows no status drift (guard-v2 receipt predicate).
+  {
+    const fbBoard = { tasks: [
+      { id: 'T-F1', state: 'DEV_EXECUTION', assignee: 'dev-agent', title: 'x' },
+      { id: 'T-F2', state: 'CLOSED', assignee: 'qa-agent', title: 'y' },
+    ] };
+    const localHash = boardProjectionHash(fbBoard.tasks);
+    const sameItems = [
+      { taskId: 'T-F1', status: 'DEV_EXECUTION' },
+      { taskId: 'T-F2', status: 'CLOSED' },
+    ];
+    ok('[C7-47] fetched_hash == local board hash when pull shows no drift',
+      fetchedBoardHash(fbBoard, sameItems) === localHash);
+    const driftItems = [
+      { taskId: 'T-F1', status: 'CLOSED' },
+      { taskId: 'T-F2', status: 'CLOSED' },
+    ];
+    ok('[C7-47] fetched_hash != local board hash when pull would change state',
+      fetchedBoardHash(fbBoard, driftItems) !== localHash);
+    // Hash construction parity with scripts/lib/guard-v2.js hashBoardTasks:
+    // same triples+sort must give the identical hex (receipt compares them).
+    const guard = require(path.join(ROOT, 'scripts', 'lib', 'guard-v2.js'));
+    ok('[C7-47] boardProjectionHash == guard-v2 hashBoardTasks (identical construction)',
+      guard.hashBoardTasks(fbBoard.tasks) === localHash);
+    // Unmapped fetched items never enter the projection (no mirror drift).
+    const unmappedItems = [...sameItems, { taskId: 'NOT-ON-BOARD', status: 'DEV_EXECUTION' }];
+    ok('[C7-47] fetched_hash ignores unmapped items',
+      fetchedBoardHash(fbBoard, unmappedItems) === localHash);
   }
 }
 
