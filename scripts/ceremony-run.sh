@@ -15,18 +15,6 @@
 # overrides the closure reserve (default budget/8, clamped to <=300s).
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
-# TASK-C7-34 (audit R-2, docs/strategy/p1-p2-completeness-audit-2026-12-12.md):
-# absolutize $PROJECT at startup, BEFORE any derived path (STATE/LOCK_FILE/
-# TMPSTATE/LOG/BOARD), node require() resolution, hook sourcing, or
-# ledger/event writes. A relative root makes Node's
-# require(path.join(root, 'src/engine/...')) collapse to a bare specifier
-# ('src/engine/dag-validator.js'), so the DAG guard and the CEREMONY_CLOSED
-# audit silently logged "skipped: Cannot find module ..." and never fired.
-# One absolutization here fixes every downstream $PROJECT use — no per-call
-# patches. Idiom mirrors scripts/check-updates.sh; the cd runs in a subshell
-# and does not change this script's cwd (all existing relative-to-launch-cwd
-# resolutions, e.g. parse-reply.py via dirname "$0", are unaffected).
-PROJECT="$(cd "$PROJECT" 2>/dev/null && pwd)" || { echo "project not found: $1" >&2; exit 1; }
 NAME="${2:?}"
 STATE="$PROJECT/.agile_system/ceremony_state.json"
 # ---- scheduler-proof env normalization (TASK-C7-16) ------------------
@@ -366,58 +354,8 @@ ctx_append() { # speaker body
   } >> "$LOG"
 }
 
-# ---- TASK-C7-38 Gate-4 subsystem halt (audit R-5, CEO ruling) ------------
-# Distinct invoke_agent return code for a Gate-4 halt. Callers capture the
-# reply via $(...) and continue dispatching other agents on an empty/
-# "(no reply)" reply (existing behavior — no dispatch restructuring); the
-# participant dispatch sites below also log rc==GATE4_HALTED_RC explicitly
-# as "agent unavailable, continue with others". It is NOT a ceremony
-# failure: the ceremony continues and closes normally.
-GATE4_HALTED_RC=86
-
-# Append ONE Gate-4 entry per ceremony+agent to the intervention file
-# (append-only: prior gates are never overwritten). Idempotency key is the
-# leading HTML-comment marker line `gate4_halt ceremony=<name> agent=<id>`
-# — file-based (not a shell variable) because invoke_agent always runs in
-# a $(...) subshell, so in-memory state cannot survive between turns.
-# Args: agent ceremony task failures sanitized_err_excerpt
-gate4_append_intervention() {
-  local _g_agent="$1" _g_cerem="$2" _g_task="$3" _g_fail="$4" _g_err="$5"
-  local _g_file="$PROJECT/docs/strategy/user_intervention_needed.md"
-  local _g_marker="<!-- gate4_halt ceremony=${_g_cerem} agent=${_g_agent} -->"
-  mkdir -p "$(dirname -- "$_g_file")" 2>/dev/null || return 0
-  if [ -f "$_g_file" ] && grep -Fq -- "$_g_marker" "$_g_file" 2>/dev/null; then
-    return 0
-  fi
-  if [ ! -f "$_g_file" ]; then
-    printf '# Human Intervention Required\n' > "$_g_file" 2>/dev/null || return 0
-  fi
-  {
-    echo ""
-    echo "---"
-    echo ""
-    echo "## Gate 4 — EMERGENCY DEADLOCK (subsystem halt) — $(date '+%Y-%m-%d')"
-    echo ""
-    echo "$_g_marker"
-    echo ""
-    echo "- **Gate type:** EMERGENCY_DEADLOCK_5_LOOPS (Gate 4, specs.md §7; TASK-C7-38 CEO subsystem-halt ruling)"
-    echo "- **Date:** $(date '+%Y-%m-%d_%H%M')"
-    echo "- **Ceremony:** $_g_cerem"
-    echo "- **Agent:** $_g_agent"
-    echo "- **Task:** $_g_task"
-    echo "- **Failures:** $_g_fail (failures=$_g_fail)"
-    echo "- **Last error (sanitized, ≤200 chars):** $_g_err"
-    echo ""
-    echo "## Context"
-    echo "- $_g_agent reached failures=$_g_fail consecutive failures in ceremony $_g_cerem (task=$_g_task); Gate-4 subsystem halt: this agent/task invocation stopped retrying. Subsystem paused, ceremony continued — other agents were dispatched and the ceremony closed normally (no full-ceremony halt, TASK-C7-38 CEO ruling)."
-    echo ""
-    echo "## How to Resume"
-    echo "- Founder/SM clears this Gate-4 entry after fixing the underlying failure (provider/model/agent configuration), then re-dispatches $_g_agent for $_g_task. No ceremony-wide restart is required; the paused subsystem resumes on re-dispatch."
-  } >> "$_g_file" 2>/dev/null || true
-}
-
 # invoke one agent via CLI, capture reply text (retries transient provider 503s)
-invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate-4 halt
+invoke_agent() { # agent prompt -> prints reply text
   local agent="$1" prompt="$2"
   if [ "${OPENCODE_DRY_RUN:-0}" = "1" ]; then
     echo "[dry-run:$agent] Acknowledged. Done: reviewed shared context. Doing: aligned with ceremony plan. Blocked: none."
@@ -426,16 +364,7 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
   # Log stderr so provider/network errors (e.g. socket closed) are visible instead of hidden.
   local errlog="${CEREMONY_ERRLOG:-$PROJECT/.agile_system/ceremony-run.err}"
   local out="" attempt=0
-  local _gate4_halted=0 _gate_decision="" _gate_task="" _gate_err="" _scr_dir=""
-  _scr_dir="${_CER_SCRIPT_DIR:-}"
-  [ -n "$_scr_dir" ] || _scr_dir="$(dirname "$0")"
-  # Default retries 5 (was 3): the Gate-4 threshold is 5 consecutive
-  # failures, so a default of 3 could never reach it (TASK-C7-38). The
-  # C7-21 deadline clamp still bounds wall-clock per attempt/backoff, and
-  # transient recovery (locked-DB case: succeeds on attempt 3) is
-  # unchanged — halt only fires when failures actually reach 5, and then
-  # stops any retries beyond the threshold immediately.
-  local _retries="${CEREMONY_AGENT_RETRIES:-5}"
+  local _retries="${CEREMONY_AGENT_RETRIES:-3}"
   while [ "$attempt" -lt "$_retries" ]; do
     attempt=$((attempt+1))
     # TASK-C7-21 deadline: never start an attempt that cannot finish inside
@@ -471,59 +400,6 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
             fi
             ;;
         esac
-        # TASK-C7-38 Gate-4 subsystem halt (CEO ruling, audit R-5): consult
-        # the escalation-router halt decision at EVERY failure count. On
-        # halt: stop retrying THIS invocation (break — cheaper than the
-        # backoff/retries it replaces, and inside the C7-21 deadline by
-        # construction), log [GATE4_HALTED] to the session log, append the
-        # (idempotent) Gate-4 entry to user_intervention_needed.md, and
-        # return GATE4_HALTED_RC after parse-reply below. The ceremony
-        # continues with other agents; warn-only escalation above at
-        # 2/4 is preserved unchanged. Router resolution: project copy
-        # first (absolutized $PROJECT, C7-34), else the sibling copy next
-        # to this script; if neither yields a decision (node/router
-        # unavailable), fall back to the specs §7 threshold attempt>=5.
-        _gate_decision="$(node -e '
-          const fs = require("fs");
-          const cands = [process.argv[1], process.argv[2]];
-          const p = cands.find(c => { try { return !!(c && fs.existsSync(c)); } catch (e) { return false; } });
-          if (!p) { process.stdout.write(""); process.exit(0); }
-          const m = require(p);
-          if (typeof m.gate4Halt !== "function") { process.stdout.write(""); process.exit(0); }
-          const d = m.gate4Halt(process.argv[3], Number(process.argv[4]));
-          process.stdout.write(d && d.halt ? "1" : "0");
-        ' "$PROJECT/src/engine/escalation-router.js" "$_scr_dir/../src/engine/escalation-router.js" "$agent" "$attempt" 2>/dev/null || true)"
-        if [ -z "$_gate_decision" ] && [ "$attempt" -ge 5 ]; then _gate_decision="1"; fi
-        if [ "$_gate_decision" = "1" ]; then
-          _gate4_halted=1
-          # Task id if known: explicit caller env wins; else the first
-          # non-CLOSED board task assigned to this agent; else "unknown".
-          if [ -n "${CEREMONY_GATE4_TASK_ID:-}" ]; then
-            _gate_task="$CEREMONY_GATE4_TASK_ID"
-          else
-            _gate_task="$(node -e '
-              const fs = require("fs");
-              let out = "unknown";
-              try {
-                const b = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-                const ag = process.argv[2];
-                const t = (b.tasks || []).find(x => x && x.id && (x.assignee || x.assigned_agent || "") === ag && String(x.state || x.status || "").toUpperCase() !== "CLOSED");
-                if (t) out = String(t.id);
-              } catch (e) { /* board unreadable -> unknown */ }
-              process.stdout.write(out);
-            ' "$PROJECT/.agile_system/board.json" "$agent" 2>/dev/null || true)"
-          fi
-          [ -n "$_gate_task" ] || _gate_task="unknown"
-          _gate_task="$(printf '%s' "$_gate_task" | sed -E 's/[^A-Za-z0-9_.-]/_/g')"
-          # Last error excerpt: this attempt's captured stderr segment only,
-          # flattened, token-shaped material redacted, capped at 200 chars.
-          _gate_err="$(printf '%s' "${_seg:-}" | tr '\n\r\t' '   ' | sed -E 's/(gho_|github_pat_|ghp_|Bearer[[:space:]]+)[A-Za-z0-9_.-]+/\1<redacted>/g; s/[A-Za-z0-9_-]{40,}/<redacted>/g' | cut -c1-200)"
-          [ -n "$_gate_err" ] || _gate_err="(no stderr captured for failing attempt)"
-          echo "[ceremony-run] GATE4_HALTED: $agent task=$_gate_task failures=$attempt — subsystem halt (TASK-C7-38): stopping retries for this invocation, ceremony continues with other agents" >&2
-          { echo ""; echo "### [GATE4_HALTED] $agent task=$_gate_task failures=$attempt"; echo ""; echo "**Gate-4 subsystem halt (TASK-C7-38): $agent stopped retrying after $attempt consecutive failures — subsystem paused, ceremony continued with other agents. See docs/strategy/user_intervention_needed.md.**"; } >> "$LOG" 2>/dev/null || true
-          gate4_append_intervention "$agent" "${CEREM:-$NAME}" "$_gate_task" "$attempt" "$_gate_err"
-          break
-        fi
         local _slp="${CEREMONY_RETRY_SLEEP:-15}"
         case "$_seg" in *"database is locked"*) echo "[ceremony-run] $agent attempt $attempt database is locked — extended backoff" >&2; _slp=$((_slp * attempt + 10));; esac
         # TASK-C7-21: the backoff sleep counts against the deadline — if it
@@ -542,13 +418,6 @@ invoke_agent() { # agent prompt -> prints reply text; rc=GATE4_HALTED_RC on Gate
     esac
   done
   printf '%s\n' "$out" | python3 "$(dirname "$0")/parse-reply.py"
-  local _inv_rc=$?
-  # TASK-C7-38: a Gate-4 halt returns the distinct GATE4_HALTED_RC (agent
-  # unavailable — dispatch continues with other agents; the printed reply
-  # above is "(no reply)" for the failed invocation). Any other outcome
-  # keeps parse-reply's own status, exactly as before.
-  if [ "$_gate4_halted" = "1" ]; then return "$GATE4_HALTED_RC"; fi
-  return "$_inv_rc"
 }
 
 # scan context file: print unconsumed mentions @agent (one per line)
@@ -582,377 +451,6 @@ else:
 PY
 }
 
-# ---- TASK-C7-45 IDLE-CEREMONY GUARD (micro_sync only; SM-amended finding criteria) ----
-# Hourly micro_sync on an empty queue used to spawn full opencode agent
-# invocations (battery). Guard: compute FINDINGS from board/ledger/hashes/DAG/
-# quota/telemetry-staleness. ANY finding -> full ceremony (flow below untouched).
-# NO findings -> deterministic hooks only (this guard's DAG result logged,
-# telemetry derive, workload), SKIP line + heartbeat, ZERO agent invocations,
-# exit 0. Bare SPRINT_BACKLOG_REFINEMENT backlog NEVER triggers (it is PO's
-# refinement queue, not micro_sync work). Fail-open: unreadable board, missing
-# workload script, gh unavailable, node guard death => FIRE.
-# Persisted state: .agile_system/micro_guard_state.json (hashes every tick,
-# last_full_micro_at on FIRE, last_derive_at on successful idle derive).
-# Thresholds (exact): stalled ACTIVE >4h w/o ledger transition; quota >=0.80;
-# telemetry derive stale >25h; heartbeat: no full micro >=6h AND any ACTIVE.
-# Placement: after flock (top of file) + $LOG resolved, before Phase-0/1.
-# sprint_cycle NOT guarded this run (its work definition differs).
-if [ "$CEREM" = "micro_sync" ] && [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
-  _g_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
-  # Shadow-mode rollout (council ruling 2026-12-13, QA 72h governs): default
-  # CEREMONY_GUARD_MODE=shadow — guard evaluates + logs would-fire/would-skip
-  # and runs idle hooks, but full ceremony STILL fires every tick. SKIP
-  # enforcement only when SM sets CEREMONY_GUARD_MODE=enforce after >=72h
-  # shadow ticks with zero contradicted would-skips. Errors fail-open both modes.
-  _g_mode="${CEREMONY_GUARD_MODE:-shadow}"
-  case "$_g_mode" in
-    shadow|enforce) ;;
-    *) echo "[guard] WARN unknown CEREMONY_GUARD_MODE=$_g_mode — defaulting shadow" >>"$LOG"; _g_mode="shadow" ;;
-  esac
-  _g_idle_hooks() { # $1 = SKIP|WOULD-SKIP heartbeat token (deterministic hooks, warn-only)
-    echo "[guard] idle hook: telemetry derive" >>"$LOG"
-    if node "$_g_script_dir/telemetry-derive.js" --project-root "$PROJECT" >>"$LOG" 2>&1; then
-      echo "[guard] idle hook telemetry-derive: ok" >>"$LOG"
-      G_STATE="$PROJECT/.agile_system/micro_guard_state.json" G_NOW="$_g_now" python3 - <<'PY' 2>/dev/null || true
-import json, os
-path = os.environ["G_STATE"]
-try:
-    st = json.load(open(path)); st["last_derive_at"] = os.environ["G_NOW"]
-    tmp = path + ".tmp"; open(tmp, "w").write(json.dumps(st, indent=1) + "\n"); os.rename(tmp, path)
-except Exception: pass
-PY
-    else
-      echo "[guard] idle hook telemetry-derive: WARN failed (warn-only)" >>"$LOG"
-    fi
-    echo "[guard] idle hook: workload-continuity" >>"$LOG"
-    node "$_g_script_dir/workload-continuity.js" --project-root "$PROJECT" >>"$LOG" 2>&1 \
-      || echo "[guard] idle hook workload-continuity: WARN failed (warn-only)" >>"$LOG"
-    echo "$_g_now $1 dag=$_g_dag board=${_g_board:0:12} pr=${_g_pr:0:12} inbox=$_g_inbox active=$_g_active" \
-      >>"$PROJECT/.agile_system/micro_guard_heartbeat.log" 2>/dev/null || true
-  }
-  _g_pr_hash="null"
-  if command -v gh >/dev/null 2>&1; then
-    _g_pr_out="$(cd "$PROJECT" 2>/dev/null && timeout 20 gh pr list --state open --json number,headRefName,title --limit 50 2>/dev/null || true)"
-    if [ -n "$_g_pr_out" ]; then
-      _g_pr_hash="$(printf '%s' "$_g_pr_out" | sha256sum 2>/dev/null | cut -d' ' -f1)"
-      [ -n "$_g_pr_hash" ] || _g_pr_hash="null"
-    fi
-  fi
-  _g_out="$(GUARD_PR_HASH="$_g_pr_hash" node - "$PROJECT" "$_g_script_dir" <<'NODE' 2>/dev/null
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const root = process.argv[2] || '';
-const scriptDir = process.argv[3] || '';
-const now = new Date();
-const findings = [];
-const out = (k, v) => console.log(k + '=' + v);
-let boardRaw = null, board = null, tasks = [];
-try { boardRaw = fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'); board = JSON.parse(boardRaw); tasks = board.tasks || []; }
-catch (e) { findings.push('failopen-board-unreadable'); }
-// board-state hash = projection over (id,state,assignee): ceremony close rewrites
-// board.json meeting stamps (last_meeting*) — file-byte hash would self-trigger every tick.
-const boardHash = board ? crypto.createHash('sha256').update(JSON.stringify(tasks.map(t => [t.id, t.state, t.assignee]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))).digest('hex') : 'none';
-if (!fs.existsSync(path.join(scriptDir, 'workload-continuity.js'))) findings.push('failopen-workload-missing');
-let participants = [];
-try { const st = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/ceremony_state.json'), 'utf8')); participants = st.participants || []; } catch (e) {}
-if (!participants.length) participants = ['sm-agent', 'dev-agent', 'qa-agent', 'tech-lead-agent', 'devops-agent'];
-const ledgerLast = {};
-try {
-  for (const f of fs.readdirSync(path.join(root, '.agile_system/events'))) {
-    if (!f.includes('TASK_STATUS_UPDATED')) continue;
-    try {
-      const ev = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/events', f), 'utf8'));
-      const id = ev.payload && ev.payload.taskId; const ts = Date.parse(ev.timestamp || '');
-      if (id && !isNaN(ts)) ledgerLast[id] = Math.max(ledgerLast[id] || 0, ts);
-    } catch (e) {}
-  }
-} catch (e) {}
-const ACTIVE = new Set(['IN_PROGRESS', 'DEV_EXECUTION']);
-const activeTasks = tasks.filter(t => ACTIVE.has(t.state));
-const partOwned = activeTasks.filter(t => participants.includes(t.assignee));
-if (partOwned.length) findings.push('active-participant:' + partOwned.map(t => t.id).join(','));
-const stalled = activeTasks.filter(t => {
-  const last = ledgerLast[t.id] || Date.parse(t.created || '');
-  return isNaN(last) || (now - last) > 4 * 3600 * 1000;
-});
-if (stalled.length) findings.push('active-stalled:' + stalled.map(t => t.id).join(','));
-let gstate = null;
-try { gstate = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/micro_guard_state.json'), 'utf8')); } catch (e) { gstate = null; }
-const prHash = process.env.GUARD_PR_HASH || 'null';
-let inbox = 0;
-try { inbox = fs.readdirSync(path.join(root, 'docs/feedback/inbox')).filter(f => !f.startsWith('.')).length; } catch (e) { inbox = 0; }
-if (!gstate) { findings.push('first-tick-no-guard-state'); }
-else {
-  if (boardHash !== 'none' && boardHash !== gstate.board_hash) findings.push('hash-board-changed');
-  if (prHash === 'null' || !gstate.pr_hash || gstate.pr_hash === 'null') findings.push('pr-hash-unavailable');
-  else if (prHash !== gstate.pr_hash) findings.push('hash-pr-changed');
-  if (inbox !== (gstate.inbox_count || 0)) findings.push('hash-inbox-changed');
-  const lastFull = Date.parse(gstate.last_full_micro_at || '');
-  if (!isNaN(lastFull) && (now - lastFull) >= 6 * 3600 * 1000 && activeTasks.length) findings.push('heartbeat-6h-active');
-}
-let dag = 'error';
-try {
-  const cands = [path.join(root, 'src/engine/dag-validator.js')];
-  if (scriptDir) cands.push(path.join(scriptDir, '..', 'src/engine', 'dag-validator.js'));
-  const modPath = cands.find(c => fs.existsSync(c));
-  if (!modPath) throw new Error('dag-validator module not found');
-  const { validateTaskDAG } = require(modPath);
-  const mapped = tasks.map(t => ({ id: t.id, depends_on: t.depends_on || [] })).filter(t => t.id);
-  const present = new Set(mapped.map(t => t.id));
-  const dangling = mapped.some(t => (t.depends_on || []).some(d => !present.has(d)));
-  validateTaskDAG(mapped);
-  dag = dangling ? 'invalid' : 'valid';
-} catch (e) { dag = 'invalid'; }
-if (dag === 'invalid') findings.push('dag-invalid');
-let quota = 'null', derivedAt = (gstate && gstate.last_derive_at) || '';
-try {
-  const tel = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/telemetry.json'), 'utf8'));
-  const q = tel.current && tel.current.quota_utilization;
-  if (typeof q === 'number') { quota = String(q); if (q >= 0.80) findings.push('quota-high:' + q); }
-  const da = tel.derivation_meta && tel.derivation_meta.derived_at;
-  if (da) derivedAt = da;
-} catch (e) {}
-if (derivedAt) { const age = now - Date.parse(derivedAt); if (!isNaN(age) && age > 25 * 3600 * 1000) findings.push('telemetry-stale'); }
-out('NOW', now.toISOString());
-out('VERDICT', findings.length ? 'FIRE' : 'SKIP');
-out('FINDINGS', findings.length ? findings.join(';') : 'none');
-out('DAG', dag);
-out('BOARD_HASH', boardHash);
-out('PR_HASH', prHash);
-out('INBOX', inbox);
-out('ACTIVE_N', activeTasks.length);
-out('QUOTA', quota);
-NODE
-)"
-  _g_kv() { printf '%s' "$_g_out" | grep "^$1=" | head -1 | cut -d= -f2-; }
-  _g_verdict="$(_g_kv VERDICT)"; _g_findings="$(_g_kv FINDINGS)"; _g_dag="$(_g_kv DAG)"
-  _g_board="$(_g_kv BOARD_HASH)"; _g_pr="$(_g_kv PR_HASH)"; _g_inbox="$(_g_kv INBOX)"
-  _g_now="$(_g_kv NOW)"; _g_active="$(_g_kv ACTIVE_N)"
-  if [ -z "$_g_verdict" ]; then
-    echo "[guard] WARN guard program failed — fail-open (full ceremony)" | tee -a "$LOG" >&2
-    _g_verdict="FIRE"; _g_findings="failopen-guard-program-failed"; _g_dag="error"
-    _g_board="none"; _g_pr="$_g_pr_hash"; _g_inbox="0"; _g_active="0"; _g_now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
-  fi
-  _g_would="would-fire"; [ "$_g_verdict" = "SKIP" ] && _g_would="would-skip"
-  echo "[guard] micro_sync verdict=$_g_verdict mode=$_g_mode would=$_g_would findings=$_g_findings dag=$_g_dag active=$_g_active" >>"$LOG"
-  G_BOARD="$_g_board" G_PR="$_g_pr" G_INBOX="$_g_inbox" G_NOW="$_g_now" G_VERDICT="$_g_verdict" G_MODE="$_g_mode" G_WOULD="$_g_would" \
-  G_STATE="$PROJECT/.agile_system/micro_guard_state.json" python3 - <<'PY' 2>/dev/null || true
-import json, os
-path = os.environ["G_STATE"]; st = {}
-try: st = json.load(open(path))
-except Exception: st = {}
-st["board_hash"] = os.environ["G_BOARD"]; st["pr_hash"] = os.environ["G_PR"]
-try: st["inbox_count"] = int(os.environ["G_INBOX"] or 0)
-except Exception: st["inbox_count"] = 0
-st["last_check_at"] = os.environ["G_NOW"]
-st["guard_mode"] = os.environ.get("G_MODE", "shadow"); st["last_would_verdict"] = os.environ.get("G_WOULD", "")
-if os.environ["G_VERDICT"] == "FIRE": st["last_full_micro_at"] = os.environ["G_NOW"]
-os.makedirs(os.path.dirname(path), exist_ok=True)
-tmp = path + ".tmp"
-open(tmp, "w").write(json.dumps(st, indent=1) + "\n"); os.rename(tmp, path)
-PY
-  _g_ts="$(date +%Y-%m-%d_%H%M)"
-  if [ "$_g_verdict" = "SKIP" ] && [ "$_g_mode" = "enforce" ]; then
-    {
-      echo ""
-      echo "### [SKIP-CEREMONY] micro_sync guard-idle ($_g_ts) mode=enforce findings=none dag=$_g_dag board_hash=${_g_board:0:12} pr_hash=${_g_pr:0:12} inbox=$_g_inbox active=$_g_active"
-      echo "[guard] idle: deterministic hooks only — zero agent invocations"
-    } >>"$LOG"
-    _g_idle_hooks SKIP
-    echo "[ceremony-run] micro_sync guard-idle — skipped agent invocations (findings=none, dag=$_g_dag)" >&2
-    exit 0
-  fi
-  if [ "$_g_verdict" = "SKIP" ]; then
-    {
-      echo ""
-      echo "### [GUARD-SHADOW] micro_sync would-skip ($_g_ts) mode=shadow findings=none dag=$_g_dag board_hash=${_g_board:0:12} pr_hash=${_g_pr:0:12} inbox=$_g_inbox active=$_g_active (enforcing nothing — full ceremony fires)"
-    } >>"$LOG"
-    _g_idle_hooks WOULD-SKIP
-    echo "[ceremony-run] micro_sync guard shadow would-skip logged — full ceremony fires (shadow mode)" >&2
-  fi
-  unset _g_script_dir _g_mode _g_would _g_pr_hash _g_pr_out _g_out _g_verdict _g_findings _g_dag _g_board _g_pr _g_inbox _g_now _g_active _g_ts
-fi
-
-# ---- phase 0: DAG PRE-RUN GUARD (TASK-C7-37, audit R-3; CEO ruling: ADVISORY) ----
-# CEO Cycle-10 ruling (binding): the DAG guard is ADVISORY, never hard-fail.
-# Rationale: 24/7 unattended ceremonies must never halt wholesale on a
-# board-data error. Failure mode = loud [DAG_INVALID] log section +
-# structured marker (.agile_system/dag_dispatch_plan.json) + DAG_INVALID
-# audit event (event-store appendEvent) + skip ONLY tasks in/under the
-# invalid component (cycle members, dangling-dependent tasks, and their
-# transitive dependents) this ceremony; the ceremony proceeds for the rest.
-# Dangling depends_on (missing task id): that edge is unsatisfied, so the
-# dependent task is skipped this ceremony (not the whole board).
-# topologicalSort is consumed here (first production consumer): ready tasks
-# are ordered dependencies-first (stable board-order traversal) and the
-# order is injected into leader/participant/closure/dispatch prompts below
-# and used to sequence the Phase-4 participant dispatch (assignees of
-# earlier ready tasks dispatch first). Runs BEFORE the leader open (true
-# pre-run) so the plan exists for every prompt; replaces the old post-loop
-# warning-only Phase 2.5 (TASK-P1-02). All failures are warn-and-continue:
-# no node/module/board error may abort the ceremony. Event choice: the
-# event-store exposes a generic async appendEvent(type, agent, payload,
-# {baseDir}) (CEREMONY_CLOSED precedent below), so DAG_INVALID uses it
-# directly — no sync-adapter copy needed. Engine modules resolve project
-# copy first ($PROJECT/src/engine, absolutized by C7-34), else the sibling
-# copy next to this script (mirrors the estimation/telemetry hook sourcing).
-DAG_PLAN_FILE="$PROJECT/.agile_system/dag_dispatch_plan.json"
-DAG_VALID=1
-DAG_ORDER_TEXT="none"
-DAG_SKIPPED_TEXT="none"
-_CER_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
-node - "$PROJECT" "$CEREM" "$_CER_SCRIPT_DIR" "${OPENCODE_DRY_RUN:-0}" "$DAG_PLAN_FILE" <<'NODE' >>"$LOG" 2>&1 || true
-const fs = require('fs');
-const path = require('path');
-const root = process.argv[2];
-const ceremony = process.argv[3] || 'ceremony';
-const scriptDir = process.argv[4] || '';
-const dryRun = process.argv[5] === '1';
-const planFile = process.argv[6];
-function loadEngine(name) {
-  const cands = [path.join(root, 'src/engine', name)];
-  if (scriptDir) cands.push(path.join(scriptDir, '..', 'src/engine', name));
-  for (const c of cands) { if (fs.existsSync(c)) return require(c); }
-  throw new Error('module not found: ' + name + ' (tried ' + cands.join(', ') + ')');
-}
-function writePlan(plan) {
-  try {
-    fs.mkdirSync(path.dirname(planFile), { recursive: true });
-    fs.writeFileSync(planFile, JSON.stringify(plan, null, 2) + '\n');
-  } catch (e) { /* structured marker is best-effort */ }
-}
-(async () => {
-  try {
-    const { validateTaskDAG, topologicalSort } = loadEngine('dag-validator.js');
-    // Unreadable board -> throws to the outer catch (loud "DAG guard skipped",
-    // ceremony still continues) rather than masquerading as an empty graph.
-    const board = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'));
-    const tasks = (board.tasks || []).map(t => ({ id: t.id, depends_on: t.depends_on || [] })).filter(t => t.id);
-    const present = new Map(tasks.map(t => [t.id, t]));
-    const dangling = [];
-    const danglingSet = new Set();
-    for (const t of tasks) {
-      const missing = (t.depends_on || []).filter(d => !present.has(d));
-      if (missing.length) { dangling.push({ task: t.id, missing }); danglingSet.add(t.id); }
-    }
-    // Cycle members via the validator's documented error path, iterated so
-    // disjoint cycles are all collected (each pass removes >=1 member).
-    const cycleMembers = new Set();
-    const cycles = [];
-    let remaining = tasks.map(t => ({ id: t.id, depends_on: t.depends_on || [] }));
-    for (;;) {
-      try { validateTaskDAG(remaining); break; }
-      catch (e) {
-        const m = /detected:\s*(.+)$/m.exec(e.message || '');
-        const pathIds = m ? m[1].split('→').map(s => s.trim()).filter(Boolean) : [];
-        const uniq = [...new Set(pathIds)].filter(id => present.has(id));
-        if (!uniq.length) {
-          remaining.forEach(t => cycleMembers.add(t.id));
-          cycles.push(pathIds.join(' → ') || e.message);
-          remaining = [];
-          break;
-        }
-        cycles.push(uniq.join(' → '));
-        uniq.forEach(id => cycleMembers.add(id));
-        const rm = new Set(uniq);
-        remaining = remaining.filter(t => !rm.has(t.id));
-        if (!remaining.length) break;
-      }
-    }
-    // Transitive dependents of any seed (cycle member or dangling-dependent)
-    // are "in/under the invalid component" and skipped with it.
-    const dependents = new Map();
-    for (const t of tasks) for (const d of (t.depends_on || [])) {
-      if (!present.has(d)) continue;
-      if (!dependents.has(d)) dependents.set(d, []);
-      dependents.get(d).push(t.id);
-    }
-    const skippedSet = new Set([...cycleMembers, ...danglingSet]);
-    const queue = [...skippedSet];
-    while (queue.length) {
-      const cur = queue.pop();
-      for (const dep of (dependents.get(cur) || [])) {
-        if (!skippedSet.has(dep)) { skippedSet.add(dep); queue.push(dep); }
-      }
-    }
-    const skipped = tasks.filter(t => skippedSet.has(t.id)).map(t => t.id);
-    const ready = tasks.filter(t => !skippedSet.has(t.id));
-    let order = [];
-    let topoError = null;
-    try { order = topologicalSort(ready); }
-    catch (e) {
-      topoError = e.message;
-      console.log('### [DAG_INVALID] (auto) — ADVISORY (TASK-C7-37)\n\n**[DAG GUARD WARNING] ' + e.message + ' — ceremony continues (advisory, not hard-fail).**');
-      order = [];
-    }
-    const invalid = cycleMembers.size > 0 || dangling.length > 0 || !!topoError;
-    const plan = {
-      version: 1,
-      policy: 'advisory-skip-affected-only (TASK-C7-37 CEO ruling)',
-      generated_at: new Date().toISOString(),
-      ceremony,
-      valid: !invalid,
-      task_count: tasks.length,
-      cycles,
-      cycle_members: tasks.filter(t => cycleMembers.has(t.id)).map(t => t.id),
-      dangling,
-      skipped,
-      order,
-      topo_error: topoError
-    };
-    writePlan(plan);
-    if (!invalid) {
-      console.log('### [DAG GUARD] (auto)\n\nDependency graph valid — no cycles across ' + tasks.length + ' board tasks. (TASK-P1-02; TASK-C7-37 advisory pre-run)\n- Dispatch order (topologicalSort, dependencies first): ' + (order.join(' → ') || 'none') + '\n- Skipped this ceremony: none');
-    } else {
-      const cyc = cycles.length ? cycles.join('; ') : 'none';
-      const dang = dangling.length ? dangling.map(d => d.task + ' → missing [' + d.missing.join(', ') + ']').join('; ') : 'none';
-      console.log('### [DAG_INVALID] (auto) — ADVISORY (TASK-C7-37)\n\n**[DAG GUARD WARNING] Invalid board dependency graph — ceremony continues (ADVISORY per CEO ruling, not hard-fail). Skipping ONLY affected tasks this ceremony; all other tasks dispatch normally.**\n- Cycles: ' + cyc + '\n- Dangling depends_on: ' + dang + '\n- SKIPPED_THIS_CEREMONY: ' + (skipped.join(', ') || 'none') + '\n- Dispatch order (remaining ready tasks): ' + (order.join(' → ') || 'none'));
-      if (!dryRun) {
-        try {
-          const { appendEvent } = loadEngine('event-store.js');
-          await appendEvent('DAG_INVALID', 'ceremony-run', { ceremony, cycles, cycle_members: plan.cycle_members, dangling, skipped, order }, { baseDir: root });
-          console.error('[ceremony-run] audit: DAG_INVALID event appended');
-        } catch (e) {
-          console.error('[ceremony-run] audit skipped (DAG_INVALID): ' + e.message);
-        }
-      }
-    }
-  } catch (e) {
-    writePlan({ version: 1, policy: 'advisory-skip-affected-only (TASK-C7-37 CEO ruling)', generated_at: new Date().toISOString(), ceremony, valid: true, guard_skipped: e.message, cycles: [], cycle_members: [], dangling: [], skipped: [], order: [] });
-    console.log('### [DAG GUARD] (auto)\n\nDAG guard skipped: ' + e.message + ' (TASK-C7-37 advisory — ceremony continues)');
-  }
-})();
-NODE
-if [ -f "$DAG_PLAN_FILE" ]; then
-  DAG_EXTRACT="$(python3 - "$DAG_PLAN_FILE" 2>/dev/null <<'PY' || true
-import json,sys
-try:
-    p=json.load(open(sys.argv[1]))
-except Exception:
-    p={}
-def clean(x):
-    return ''.join(c if (c.isalnum() or c in '._:-') else '_' for c in str(x))
-order=[clean(x) for x in (p.get('order') or [])]
-skipped=[clean(x) for x in (p.get('skipped') or [])]
-print('0' if p.get('valid') is False else '1')
-print(' -> '.join(order) if order else 'none')
-print(', '.join(skipped) if skipped else 'none')
-PY
-)"
-  if [ -n "${DAG_EXTRACT:-}" ]; then
-    DAG_VALID="$(printf '%s\n' "$DAG_EXTRACT" | sed -n '1p')"
-    DAG_ORDER_TEXT="$(printf '%s\n' "$DAG_EXTRACT" | sed -n '2p')"
-    DAG_SKIPPED_TEXT="$(printf '%s\n' "$DAG_EXTRACT" | sed -n '3p')"
-    [ -n "$DAG_ORDER_TEXT" ] || DAG_ORDER_TEXT="none"
-    [ -n "$DAG_SKIPPED_TEXT" ] || DAG_SKIPPED_TEXT="none"
-  fi
-fi
-DAG_DISPATCH_NOTE="DAG dispatch plan (TASK-C7-37 advisory): dispatch ready tasks in this dependency order: ${DAG_ORDER_TEXT}. SKIPPED_THIS_CEREMONY (do NOT dispatch this ceremony): ${DAG_SKIPPED_TEXT}."
-if [ "${DAG_VALID:-1}" != "1" ]; then
-  echo "[ceremony-run] DAG_INVALID (advisory): invalid board dependency graph — skipping only affected tasks this ceremony (see [DAG_INVALID] section in $LOG and $DAG_PLAN_FILE); ceremony continues" >&2
-fi
-
 # ---- phase 1: TRIGGER — leader reads PLAN, opens with greeting + tag
 echo "[ceremony-run] TRIGGER: $LEADER reads ceremony plan and opens"
 PLAN_CTX=".agile_system/board.json (task board) and docs/strategy/okrs.md (OKRs) if present"
@@ -981,8 +479,6 @@ fi
   echo "- Participants: $(echo "$PARTICIPANTS" | tr '|' ' ')"
   echo "- Opened: $TS"
   echo "- Goal: $PLAN_GOAL"
-  echo "- DAG dispatch order (TASK-C7-37 advisory): $DAG_ORDER_TEXT"
-  echo "- DAG skipped this ceremony: $DAG_SKIPPED_TEXT"
   if [ "${CEREMONY_QA:-0}" = "1" ]; then
     echo "- Game pool (QA tests):"
     echo "$QA_GAMES" | sed 's/^/  - /'
@@ -995,7 +491,7 @@ OPEN="$(invoke_agent "$LEADER" "You are the qa-agent running a QA ceremony to te
 $QA_GAMES
 Game roles are NOT tied to company roles — every agent plays any role you assign. OPEN the game: invent the absurd premise, take the first role yourself in your opening message, and TAG the next participant with an @mention (assign them a fake title), e.g. '@dev-agent, as National Minister of Bird Affairs, what do you say?'. Return ONLY your opening message (must include an @mention to hand off).")"
 else
-OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, leader/orchestrator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony in the shared context file at $LOG with a STRUCTURED state summary (no greeting/social facilitation): session goal from the plan, current board/quota state, known blockers — then TAG the next participant to speak with an @mention — e.g. '@tech-lead-agent what do you think about that blocker?'. Return ONLY your opening message (may contain @mentions). $DAG_DISPATCH_NOTE")"
+OPEN="$(invoke_agent "$LEADER" "You are the $LEADER, leader/orchestrator of the $CEREM ceremony for the AutoAiStartup enterprise. FIRST read the ceremony plan: $PLAN_CTX. Then open the ceremony in the shared context file at $LOG with a STRUCTURED state summary (no greeting/social facilitation): session goal from the plan, current board/quota state, known blockers — then TAG the next participant to speak with an @mention — e.g. '@tech-lead-agent what do you think about that blocker?'. Return ONLY your opening message (may contain @mentions).")"
 fi
 if [ -n "$OPEN" ]; then
   ctx_append "$LEADER" "$OPEN"
@@ -1067,21 +563,36 @@ while [ "$TURNS" -lt "$MAX_TOTAL_TURNS" ]; do
     AGENT_TURNS[$AG]=$((AC+1))
     echo "[ceremony-run] triggering @$AG (turn $TURNS, agent turn $((AC+1)))"
     mark_consumed "$AG"
-    REPLY="$(invoke_agent "$AG" "You are the $AG agent in the $CEREM ceremony. Read the FULL shared context at $LOG (all previous messages + @mentions) and your domain files (board: .agile_system/board.json; your RAM: .agile_system/agent_workspaces/${AG//-/_}/context.md). Post your response: address what was asked of you, give your 3-point status (Done/Doing/Blocked) if relevant, and IF another participant should weigh in, tag them '@<peer> <question>' at the end. Concise, technical, no fluff. Return ONLY your message (may contain @mentions). $DAG_DISPATCH_NOTE")"; _inv_rc=$?
-    # TASK-C7-38: Gate-4 halt = agent unavailable, NOT a ceremony failure — log and continue with other agents.
-    if [ "$_inv_rc" = "$GATE4_HALTED_RC" ]; then echo "[ceremony-run] @$AG unavailable (GATE4_HALTED) — continuing with other agents" >&2; fi
+    REPLY="$(invoke_agent "$AG" "You are the $AG agent in the $CEREM ceremony. Read the FULL shared context at $LOG (all previous messages + @mentions) and your domain files (board: .agile_system/board.json; your RAM: .agile_system/agent_workspaces/${AG//-/_}/context.md). Post your response: address what was asked of you, give your 3-point status (Done/Doing/Blocked) if relevant, and IF another participant should weigh in, tag them '@<peer> <question>' at the end. Concise, technical, no fluff. Return ONLY your message (may contain @mentions).")"
     ctx_append "$AG" "$REPLY"
     append_entry "$AG" "status" "$REPLY" >/dev/null
   done
 done
 
-# ---- phase 2.5: DAG DEPENDENCY GUARD — MOVED TO PHASE 0 (TASK-C7-37) ------
-# The TASK-P1-02 warning-only guard that used to live here now runs as the
-# Phase-0 pre-run guard above (before the leader open), per the CEO advisory
-# ruling: loud [DAG_INVALID] section + structured plan marker + DAG_INVALID
-# audit event + skip-affected-only + topologicalSort dispatch ordering.
-# Nothing to do here — closure proceeds for ready tasks only (prompts carry
-# the DAG dispatch note).
+# ---- phase 2.5: DAG DEPENDENCY GUARD (TASK-P1-02, warning-only) ------
+# Before the runner closes/moves board tasks, validate the dependency graph
+# over the live board. If a cycle would form (e.g. task X depends_on Y and
+# Y depends_on X), log a visible warning to the session log — but NEVER
+# hard-fail the ceremony (dependency metadata is advisory on this board).
+node - "$PROJECT" <<'NODE' >>"$LOG" 2>&1 || true
+const fs = require('fs');
+const path = require('path');
+const root = process.argv[2];
+try {
+  const { validateTaskDAG } = require(path.join(root, 'src/engine/dag-validator.js'));
+  const board = JSON.parse(fs.readFileSync(path.join(root, '.agile_system/board.json'), 'utf8'));
+  const tasks = (board.tasks || []).map(t => ({ id: t.id, depends_on: t.depends_on || [] }));
+  if (tasks.length === 0) { process.exit(0); }
+  try {
+    validateTaskDAG(tasks);
+    console.log('### [DAG GUARD] (auto)\n\nDependency graph valid — no cycles across ' + tasks.length + ' board tasks. (TASK-P1-02)');
+  } catch (e) {
+    console.log('### [DAG GUARD WARNING] (auto)\n\n**' + e.message + ' — review before closing dependent tasks (TASK-P1-02).**');
+  }
+} catch (e) {
+  console.log('### [DAG GUARD] (auto)\n\nDAG guard skipped: ' + e.message);
+}
+NODE
 
 # ---- phase 3: CLOSURE (always runs — idempotent: writes summary + closes board) ---
 echo "[ceremony-run] CLOSURE: $LEADER synthesizes summary + actions"
@@ -1093,7 +604,7 @@ CEREMONY_INVOKE_MODE="closure"
 if [ "${CEREMONY_QA:-0}" = "1" ]; then
 CLOSE="$(invoke_agent "$LEADER" "You are the qa-agent. Read the FULL shared context at $LOG (the social game just played). Assess the inter-agent communication: did each agent answer their @mention, stay in character, build on the previous message, and hand off cleanly to the next? Reply with EXACTLY one line: 'QA_VERDICT: WORKS' if the chain flowed well, or 'QA_VERDICT: FAIL <short reason>' if agents missed mentions, replied empty, or broke the chain.")"
 else
-CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON. $DAG_DISPATCH_NOTE Do not create actions for SKIPPED_THIS_CEREMONY tasks.")"
+CLOSE="$(invoke_agent "$LEADER" "You are the $NAME facilitator. Read the FULL shared context at $LOG. Produce a JSON object with exactly two keys: summary (concise synthesis of the ceremony) and actions (array of {owner, action, source}). Return ONLY the JSON.")"
 fi
 CEREMONY_INVOKE_MODE="normal"
 python3 - "$BOARD" "$CLOSE" "$(date +%Y-%m-%d_%H%M)" <<'PY'
@@ -1257,37 +768,6 @@ fi
 
 # ---- phase 4: DISPATCH — each participant pulls info into own RAM --
 IFS='|' read -ra PARR <<< "$PARTICIPANTS"
-# TASK-C7-37: sequence Phase-4 dispatch by the pre-run DAG plan — participants
-# owning earlier ready tasks (topologicalSort order) dispatch first; ties and
-# participants with no ready tasks keep their original order (stable).
-if [ -f "$DAG_PLAN_FILE" ] && [ -n "$PARTICIPANTS" ]; then
-  DAG_ORDERED_PARTICIPANTS="$(python3 - "$DAG_PLAN_FILE" "$PROJECT/.agile_system/board.json" "$PARTICIPANTS" 2>/dev/null <<'PY' || true
-import json,sys
-plan_path, board_path, participants = sys.argv[1:4]
-parts=[p for p in participants.split('|') if p]
-try:
-    plan=json.load(open(plan_path))
-except Exception:
-    plan={}
-try:
-    board=json.load(open(board_path))
-except Exception:
-    board={}
-assignee={t.get('id'):(t.get('assignee') or t.get('assigned_agent') or '') for t in (board.get('tasks') or [])}
-seq=[]
-for tid in (plan.get('order') or []):
-    a=assignee.get(tid,'')
-    if a in parts and a not in seq:
-        seq.append(a)
-seq.extend(p for p in parts if p not in seq)
-print('|'.join(seq))
-PY
-)"
-  if [ -n "${DAG_ORDERED_PARTICIPANTS:-}" ]; then
-    IFS='|' read -ra PARR <<< "$DAG_ORDERED_PARTICIPANTS"
-    echo "[ceremony-run] DAG dispatch order (TASK-C7-37): participants sequenced as $DAG_ORDERED_PARTICIPANTS (ready tasks: $DAG_ORDER_TEXT; skipped: $DAG_SKIPPED_TEXT)"
-  fi
-fi
 for AG in "${PARR[@]}"; do
   [ -z "$AG" ] && continue
   # TASK-C7-21 graceful degradation: RAM-pull dispatches are optional post-
@@ -1317,9 +797,7 @@ print("  ram digest appended (dry-run)")
 PY
     continue
   fi
-  DIGEST="$(invoke_agent "$AG" "You are $AG. The $CEREM ceremony just closed. Read the full ceremony context at $LOG. Extract ONLY the information relevant to YOUR role (decisions, actions assigned to you, dependencies, insights) and append a '## Ceremony Digest ($CEREM)' section to your RAM file at $RAM, and update 'Immediate Next Action' if it changed. Return the digest text you appended. $DAG_DISPATCH_NOTE Tasks assigned to you that are SKIPPED_THIS_CEREMONY must not be dispatched this ceremony.")"; _inv_rc=$?
-  # TASK-C7-38: Gate-4 halt in dispatch = agent unavailable; continue with the remaining participants.
-  if [ "$_inv_rc" = "$GATE4_HALTED_RC" ]; then echo "[ceremony-run] dispatch @$AG unavailable (GATE4_HALTED) — continuing with other agents" >&2; fi
+  DIGEST="$(invoke_agent "$AG" "You are $AG. The $CEREM ceremony just closed. Read the full ceremony context at $LOG. Extract ONLY the information relevant to YOUR role (decisions, actions assigned to you, dependencies, insights) and append a '## Ceremony Digest ($CEREM)' section to your RAM file at $RAM, and update 'Immediate Next Action' if it changed. Return the digest text you appended.")"
   if [ -n "$DIGEST" ] && [ "$DIGEST" != "(no reply)" ]; then
     python3 - "$RAM" "$DIGEST" "$CEREM" <<'PY'
 import sys,datetime

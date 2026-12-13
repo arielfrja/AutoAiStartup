@@ -9,18 +9,6 @@
 set -e
 
 PROJECT="${1:?usage: schedule-ceremonies.sh <project_root>}"
-# TASK-C7-43 (C7-34 sibling finding, PR #114): absolutize $PROJECT at startup,
-# BEFORE CER_DIR derivation or any wrapper generation. The wrapper heredoc
-# below is unquoted (EOF), so $PROJECT expands at generation time and is
-# baked verbatim into the wrappers the scheduler later fires from an unknown
-# cwd — a relative root would bake a relative path that resolves (or fails)
-# against that later cwd. Absolutizing once here fixes every downstream use
-# (CER_DIR, wrapper bodies, scheduler --script paths via $CER_DIR, the
-# notification) — no per-call patches. A nonexistent root errors clearly
-# here instead of mkdir -p silently creating a phantom relative tree.
-# Mirrors ceremony-run.sh exactly; the cd runs in a subshell, so this
-# script's cwd (and $PWD-based ceremony.sh fallback below) is unaffected.
-PROJECT="$(cd "$PROJECT" 2>/dev/null && pwd)" || { echo "project not found: $1" >&2; exit 1; }
 
 # Resolve the bundled ceremony.sh relative to this script (portable across CLI agents).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
