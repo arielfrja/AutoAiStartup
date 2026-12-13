@@ -14,7 +14,7 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills, _ledgerLib } =
+const { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, emitStatusEvent, planPullChanges, classifyPullItems, parseAutoaiId, issueUrlLine, numberFieldWrites, planPullBackfills, findExistingIssue, findIssueByMarker, listAutoaiIssues, buildIssueIndex, applyPlan, _ledgerLib } =
   require('../github-project-sync.js');
 const { execFileSync: execSync } = require('child_process');
 
@@ -283,6 +283,173 @@ console.log('[12] pull query brace balance (live-verified 2026-12-11: PR-2 query
   let depth = 0, okDepth = true;
   for (const ch of q) { if (ch === '{') depth++; else if (ch === '}') { depth--; if (depth < 0) okDepth = false; } }
   ok('query braces balanced (final depth 0)', okDepth && depth === 0);
+}
+
+console.log('[13] TASK-C7-51: exact-listing lookup (search-lag) + pull classification (unmapped/duplicates)');
+{
+  // -- pull classification: canonical = lowest issue number per marker;
+  //    duplicates and unmapped are reported distinctly, never mislabelled.
+  const board13 = { tasks: [
+    { id: 'TASK-C7-12', state: 'CLOSED' },
+    { id: 'TASK-OK-1', state: 'BACKLOG' },
+  ] };
+  const items13 = [
+    { autoaiId: 'TASK-C7-12', taskId: 'TASK-C7-12', status: 'MARKET_DISCOVERY', issueNumber: 111, title: '[TASK-C7-12] Wire sandbox', contentType: 'Issue', itemId: 'I111' },
+    { autoaiId: 'TASK-C7-12', taskId: 'TASK-C7-12', status: 'CLOSED', issueNumber: 54, title: '[TASK-C7-12] Wire sandbox', contentType: 'Issue', itemId: 'I54' },
+    { autoaiId: 'TASK-C7-12', taskId: 'TASK-C7-12', status: 'MARKET_DISCOVERY', issueNumber: 109, title: '[TASK-C7-12] Wire sandbox', contentType: 'Issue', itemId: 'I109' },
+    { autoaiId: 'TASK-GHOST-99', taskId: 'TASK-GHOST-99', status: 'MARKET_DISCOVERY', issueNumber: 200, title: 'Ghost issue not on board', contentType: 'Issue', itemId: 'I200' },
+    { autoaiId: null, taskId: null, status: 'BACKLOG', issueNumber: null, title: 'Draft idea', contentType: 'DraftIssue', itemId: 'IDraft' },
+    { autoaiId: 'TASK-OK-1', taskId: 'TASK-OK-1', status: 'CLOSED', issueNumber: 300, title: '[TASK-OK-1] ok', contentType: 'Issue', itemId: 'I300' },
+  ];
+  const cls = classifyPullItems(board13, items13);
+  ok('[C7-51] canonical mapped item is lowest issue number (#54 CLOSED, not MARKET_DISCOVERY dupes)',
+    cls.mapped.length === 2 && cls.mapped.some(i => i.issueNumber === 54) && !cls.mapped.some(i => i.issueNumber === 109 || i.issueNumber === 111));
+  ok('[C7-51] duplicates reported distinctly (109,111 -> canonical #54), kind=duplicate',
+    cls.duplicates.length === 2 && cls.duplicates.every(d => d.kind === 'duplicate' && d.autoaiId === 'TASK-C7-12' && d.canonicalIssueNumber === 54) &&
+    cls.duplicates.map(d => d.issueNumber).join(',') === '109,111');
+  ok('[C7-51] unmapped issue classified unmapped-issue with number/title/status (never a board task id)',
+    cls.unmapped.some(u => u.kind === 'unmapped-issue' && u.autoaiId === 'TASK-GHOST-99' && u.issueNumber === 200 && u.title === 'Ghost issue not on board' && u.status === 'MARKET_DISCOVERY'));
+  ok('[C7-51] draft without marker classified unmapped-draft, autoaiId null',
+    cls.unmapped.some(u => u.kind === 'unmapped-draft' && u.autoaiId === null && u.title === 'Draft idea'));
+  ok('[C7-51] no unmapped/duplicate entry carries a taskId board label (no TASK-x mislabel)',
+    cls.unmapped.every(u => !('taskId' in u)) && cls.duplicates.every(d => !('taskId' in d)));
+  const ch13 = planPullChanges(board13, items13);
+  ok('[C7-51] pull plan: only the canonical mapped change (TASK-OK-1); dupes+ghost produce NO changes (pre-fix: 19x TASK-C7-12)',
+    ch13.length === 1 && ch13[0].taskId === 'TASK-OK-1' && ch13[0].from === 'BACKLOG' && ch13[0].to === 'CLOSED');
+  const board13b = { tasks: [
+    { id: 'TASK-C7-12', state: 'CLOSED', estimate_h: 1, retry_count: 0 },
+    { id: 'TASK-OK-1', state: 'BACKLOG', estimate_h: null, retry_count: 2 },
+  ] };
+  const bfs13 = planPullBackfills(board13b, items13.map(i => ({ ...i, estimate: 7, retry: 9 })));
+  ok('[C7-51] backfills only from canonical mapped items (ghost/dupes excluded)',
+    bfs13.length === 1 && bfs13[0].taskId === 'TASK-OK-1');
+
+  // -- exact-marker index: lowest number wins among duplicate rows.
+  const idx = buildIssueIndex([
+    { number: 111, url: 'u111', body: 'autoai_id: TASK-C7-12\nnewer dupe' },
+    { number: 54, url: 'u54', body: 'autoai_id: TASK-C7-12\ncanonical' },
+    { number: 60, url: 'u60', body: 'autoai_id: TASK-C7-12-T1\nsibling must not match TASK-C7-12' },
+  ]);
+  ok('[C7-51] buildIssueIndex keeps lowest-numbered exact-marker row per id',
+    idx.get('TASK-C7-12').number === 54 && idx.get('TASK-C7-12-T1').number === 60);
+  ok('[C7-51] findIssueByMarker: sibling -T1 body does not satisfy bare id',
+    findIssueByMarker([{ number: 60, body: 'autoai_id: TASK-C7-12-T1\n' }], 'TASK-C7-12') === null);
+
+  // -- search-index lag: search returns [] forever, exact list has the issue.
+  let searchCalls = 0, listCalls = 0;
+  const lagGh = (args) => {
+    if (args[0] === 'issue' && args[1] === 'list') {
+      if (args.includes('--search')) { searchCalls++; return '[]'; }
+      listCalls++;
+      return JSON.stringify([
+        { number: 60, url: 'https://github.com/acme/webapp/issues/60', title: '[TASK-X-T1] sibling', body: 'autoai_id: TASK-X-T1\n' },
+        { number: 54, url: 'https://github.com/acme/webapp/issues/54', title: '[TASK-X] real', body: 'autoai_id: TASK-X\njust created, search has not indexed it yet' },
+      ]);
+    }
+    throw new Error(`unexpected gh args: ${args.join(' ')}`);
+  };
+  const foundLag = findExistingIssue('acme/webapp', 'TASK-X', lagGh);
+  ok('[C7-51] index lag: exact list finds just-created issue (search returns [])',
+    foundLag && foundLag.number === 54);
+  ok('[C7-51] primary lookup NEVER uses search (searchCalls==0, exact list used)',
+    searchCalls === 0 && listCalls >= 1);
+  const src13 = fs.readFileSync(path.join(ROOT, 'scripts/github-project-sync.js'), 'utf8');
+  ok('[C7-51] dry-run pull prints unmapped + duplicate lines separately (no-mirror/no-write)',
+    src13.includes('[dry-run][pull] unmapped') && src13.includes('[dry-run][pull] duplicate') && src13.includes('no mirror, no write'));
+
+  // -- fallback only when the exact listing itself throws.
+  let fbSearchCalls = 0;
+  const fbGh = (args) => {
+    if (args[0] === 'issue' && args[1] === 'list' && args.includes('--search')) {
+      fbSearchCalls++;
+      return JSON.stringify([{ number: 77, url: 'https://github.com/acme/webapp/issues/77' }]);
+    }
+    if (args[0] === 'issue' && args[1] === 'list') throw new Error('list boom');
+    if (args[0] === 'issue' && args[1] === 'view') return JSON.stringify({ body: 'autoai_id: TASK-X\nvia fallback' });
+    throw new Error(`unexpected gh args: ${args.join(' ')}`);
+  };
+  const foundFb = findExistingIssue('acme/webapp', 'TASK-X', fbGh);
+  ok('[C7-51] search used ONLY as fallback when listing throws (finds #77)',
+    foundFb && foundFb.number === 77 && fbSearchCalls === 1);
+
+  // -- pagination >200: marker sits beyond the first 200-row page.
+  const many = [];
+  for (let n = 1; n <= 210; n++) {
+    many.push({ number: n, title: `filler ${n}`, body: `autoai_id: FILLER-${n}\nbody ${n}` });
+  }
+  many[207] = { number: 208, title: '[TASK-PAGE] paged', body: 'autoai_id: TASK-PAGE\nbeyond first page' };
+  const pageGh = (args) => {
+    if (args[0] === 'issue' && args[1] === 'list') {
+      const limIdx = args.indexOf('--limit');
+      const lim = limIdx >= 0 ? Number(args[limIdx + 1]) : 30;
+      return JSON.stringify(many.slice(0, lim).map(r => ({ ...r, url: `https://github.com/acme/webapp/issues/${r.number}` })));
+    }
+    if (args[0] === 'api') {
+      const m = String(args[1]).match(/per_page=(\d+)&page=(\d+)/);
+      const per = Number(m[1]), pg = Number(m[2]);
+      return JSON.stringify(many.slice((pg - 1) * per, pg * per).map(r => ({ ...r, html_url: `https://github.com/acme/webapp/issues/${r.number}` })));
+    }
+    throw new Error(`unexpected gh args: ${args.join(' ')}`);
+  };
+  const paged = listAutoaiIssues('acme/webapp', pageGh);
+  ok('[C7-51] pagination: >200 issues merged/deduped by number (210 rows)', paged.length === 210);
+  const foundPage = findExistingIssue('acme/webapp', 'TASK-PAGE', pageGh);
+  ok('[C7-51] pagination: marker beyond page 1 found (#208)', foundPage && foundPage.number === 208);
+
+  // -- applyPlan idempotency under permanent search lag (stateful gh stub):
+  //    first apply creates 1, second apply creates 0 (search always []).
+  {
+    const lagIssues = [];
+    let lagNext = 900, lagCreated = 0, lagSearch = 0;
+    const statefulGh = (args) => {
+      if (args[0] === 'label' && args[1] === 'create') return '';
+      if (args[0] === 'issue' && args[1] === 'list') {
+        if (args.includes('--search')) { lagSearch++; return '[]'; }
+        const limIdx = args.indexOf('--limit');
+        const lim = limIdx >= 0 ? Number(args[limIdx + 1]) : 30;
+        return JSON.stringify(lagIssues.slice(0, lim));
+      }
+      if (args[0] === 'issue' && args[1] === 'create') {
+        const title = args[args.indexOf('--title') + 1];
+        const body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
+        const num = lagNext++;
+        const url = `https://github.com/acme/webapp/issues/${num}`;
+        lagIssues.push({ number: num, url, title, body });
+        lagCreated++;
+        return url;
+      }
+      if (args[0] === 'issue' && (args[1] === 'close' || args[1] === 'reopen')) return '';
+      if (args[0] === 'issue' && args[1] === 'view') {
+        if (args.includes('body')) return JSON.stringify({ body: (lagIssues.find(i => String(i.number) === args[2]) || {}).body || '' });
+        return JSON.stringify({ id: `I_${args[2]}` });
+      }
+      if (args[0] === 'api' && args.includes('graphql')) {
+        const qarg = args.find(a => String(a).startsWith('query=')) || '';
+        if (qarg.includes('fields(first:30)')) {
+          return JSON.stringify({ data: { user: { projectV2: { id: 'P_1', fields: { nodes: [
+            { id: 'F_st', name: 'Status', options: [{ id: 'O_cl', name: 'CLOSED' }, { id: 'O_dev', name: 'DEV_EXECUTION' }] },
+            { id: 'F_pr', name: 'Priority', options: [{ id: 'O_hi', name: 'HIGH' }] },
+            { id: 'F_ag', name: 'Agent', options: [{ id: 'O_da', name: 'dev-agent' }] },
+          ] } } } } });
+        }
+        if (qarg.includes('addProjectV2ItemById')) return JSON.stringify({ data: { addProjectV2ItemById: { item: { id: 'ITEM_1' } } } });
+        if (qarg.includes('updateProjectV2ItemFieldValue')) return JSON.stringify({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: 'ITEM_1' } } } });
+        return '{}';
+      }
+      if (args[0] === 'api') return '{}';
+      throw new Error(`unexpected gh args: ${args.join(' ')}`);
+    };
+    const tmp13 = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-c751-'));
+    try {
+      const lagPlan = buildPlan({ tasks: [{ id: 'TASK-LAG-1', title: 'Lag demo', type: 'task', state: 'CLOSED', assignee: 'dev-agent', priority: 'high', description: 'search lag demo' }] }, mapping);
+      const r1 = applyPlan(lagPlan, mapping, 1, tmp13, statefulGh);
+      ok('[C7-51] apply #1 under search lag creates exactly 1 issue', r1.created === 1 && r1.failed === 0 && lagIssues.length === 1);
+      const r2 = applyPlan(lagPlan, mapping, 1, tmp13, statefulGh);
+      ok('[C7-51] apply #2 under permanent search lag creates 0 duplicates (created total still 1)',
+        r2.created === 0 && r2.updated === 1 && lagCreated === 1 && lagIssues.length === 1);
+      ok('[C7-51] applyPlan lookup never used search', lagSearch === 0);
+    } finally { fs.rmSync(tmp13, { recursive: true, force: true }); }
+  }
 }
 
 console.log(`\nRESULT: PASS=${pass} FAIL=0`);

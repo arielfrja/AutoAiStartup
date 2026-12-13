@@ -13,8 +13,13 @@
  *     AUTOAI_SYNC_APPLY=1, a configured project number (mapping.project.number
  *     or AUTOAI_GH_PROJECT_NUMBER), and a `gh` token carrying the `project`
  *     scope. Without any of these it refuses and prints the exact missing step.
- *   - Idempotency: searches existing issues by the `autoai_id: <id>` body
- *     marker before creating, so re-runs do not duplicate issues.
+ *   - Idempotency (TASK-C7-51): existing issues are found by EXACT listing
+ *     (`gh issue list --label autoai --state all`, paginated), never by the
+ *     GitHub search index — search lagged just-created issues (2026-12-12),
+ *     so repeated applies re-created TASK-C7-12 20 times. Search survives
+ *     only as a fallback when the listing itself fails. Matching is by the
+ *     exact whole-line `autoai_id: <id>` body marker (title-prefix match
+ *     alone is insufficient: duplicates share the title).
  *
  * Usage:
  *   node scripts/github-project-sync.js [--project-root <path>] [--board <path>]
@@ -281,18 +286,92 @@ function emitStatusEvent(baseDir, taskId, from, to, ledger) {
 }
 
 function parseAutoaiId(body) {
-  const m = String(body || '').match(/^autoai_id: (.+)$/m);
-  return m ? m[1].trim() : null;
+  for (const line of String(body || '').split('\n')) {
+    const t = line.trim();
+    if (t.startsWith('autoai_id: ')) return t.slice('autoai_id: '.length).trim() || null;
+  }
+  return null;
+}
+
+function pullItemAutoaiId(it) {
+  const v = (it && (it.autoaiId !== undefined ? it.autoaiId : it.taskId)) || null;
+  return v ? String(v) : null;
+}
+
+function pullItemNumber(it) {
+  const n = it ? (it.issueNumber !== undefined ? it.issueNumber : it.number) : null;
+  return (typeof n === 'number' && Number.isFinite(n)) ? n : null;
+}
+
+// Pull classification (TASK-C7-51): Project items are grouped by the exact
+// `autoai_id:` marker parsed from the content body. Per group the LOWEST
+// issue number is canonical; every other item is a `duplicate`. A canonical
+// item whose marker has no board task (or which has no marker at all) is
+// `unmapped-*` — reported distinctly (number/title/status), NEVER labelled
+// with a board task id, and never mirrored/written (default no-mirror).
+// Pre-fix, the 20 duplicate TASK-C7-12 MARKET_DISCOVERY items each produced
+// a "would-change TASK-C7-12:CLOSED->MARKET_DISCOVERY" line, mislabelling
+// 19 unmapped items as the one board task.
+function classifyPullItems(board, items) {
+  const byId = new Map((board.tasks || []).map(t => [t.id, t]));
+  const groups = new Map();
+  const loose = [];
+  (items || []).forEach((it, idx) => {
+    const id = pullItemAutoaiId(it);
+    if (!id) { loose.push(it); return; }
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push({ it, idx });
+  });
+  const byNumberThenIndex = (a, b) => {
+    const na = pullItemNumber(a.it), nb = pullItemNumber(b.it);
+    if (na === null && nb === null) return a.idx - b.idx;
+    if (na === null) return 1;
+    if (nb === null) return -1;
+    return (na - nb) || (a.idx - b.idx);
+  };
+  const kindOf = it => (it && it.contentType === 'DraftIssue') ? 'unmapped-draft' : 'unmapped-issue';
+  const mapped = [], unmapped = [], duplicates = [];
+  for (const [id, group] of groups) {
+    const sorted = [...group].sort(byNumberThenIndex);
+    const canon = sorted[0].it;
+    if (byId.has(id)) {
+      mapped.push(canon);
+    } else {
+      unmapped.push({ kind: kindOf(canon), autoaiId: id, issueNumber: pullItemNumber(canon),
+        title: canon.title || null, status: canon.status || null, itemId: canon.itemId || null });
+    }
+    for (const dup of sorted.slice(1)) {
+      duplicates.push({ kind: 'duplicate', autoaiId: id, issueNumber: pullItemNumber(dup.it),
+        canonicalIssueNumber: pullItemNumber(canon), title: dup.it.title || null,
+        status: dup.it.status || null, itemId: dup.it.itemId || null });
+    }
+  }
+  for (const it of loose) {
+    unmapped.push({ kind: kindOf(it), autoaiId: null, issueNumber: pullItemNumber(it),
+      title: it.title || null, status: it.status || null, itemId: it.itemId || null });
+  }
+  const byIssueNumber = (a, b) => {
+    const na = a.issueNumber, nb = b.issueNumber;
+    if (na === null && nb === null) return 0;
+    if (na === null) return 1;
+    if (nb === null) return -1;
+    return na - nb;
+  };
+  unmapped.sort(byIssueNumber);
+  duplicates.sort(byIssueNumber);
+  return { mapped, unmapped, duplicates };
 }
 
 function planPullChanges(board, items) {
   const byId = new Map((board.tasks || []).map(t => [t.id, t]));
+  const { mapped } = classifyPullItems(board, items);
   const changes = [];
-  for (const it of items || []) {
-    const t = byId.get(it.taskId);
+  for (const it of mapped) {
+    const taskId = pullItemAutoaiId(it);
+    const t = byId.get(taskId);
     if (!t || !it.status) continue;
     const from = t.state || t.status;
-    if (from !== it.status) changes.push({ taskId: it.taskId, from, to: it.status });
+    if (from !== it.status) changes.push({ taskId, from, to: it.status });
   }
   return changes;
 }
@@ -312,39 +391,62 @@ function numberFieldWrites(task, fields) {
 // board value is null/absent — a board-set value always wins.
 function planPullBackfills(board, items) {
   const byId = new Map((board.tasks || []).map(t => [t.id, t]));
+  const { mapped } = classifyPullItems(board, items);
   const out = [];
-  for (const it of items || []) {
-    const t = byId.get(it.taskId);
+  for (const it of mapped) {
+    const taskId = pullItemAutoaiId(it);
+    const t = byId.get(taskId);
     if (!t) continue;
     if ((t.estimate_h === null || t.estimate_h === undefined) && typeof it.estimate === 'number' && Number.isFinite(it.estimate)) {
-      out.push({ taskId: it.taskId, field: 'estimate_h', to: it.estimate });
+      out.push({ taskId, field: 'estimate_h', to: it.estimate });
     }
     if ((t.retry_count === null || t.retry_count === undefined) && typeof it.retry === 'number' && Number.isFinite(it.retry)) {
-      out.push({ taskId: it.taskId, field: 'retry_count', to: it.retry });
+      out.push({ taskId, field: 'retry_count', to: it.retry });
     }
   }
   return out;
 }
 
-function fetchProjectItems(mapping, projectNumber) {
+function fetchProjectItems(mapping, projectNumber, ghFn = gh) {
   const ownerField = mapping.project.owner_type === 'organization' ? 'organization' : 'user';
-  const q = `query($login:String!,$number:Int!){ ${ownerField}(login:$login){ projectV2(number:$number){ items(first:100){ nodes{ id fieldValues(first:10){ nodes{ ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } ... on ProjectV2ItemFieldNumberValue{ number field{ ... on ProjectV2FieldCommon{ name } } } } } content{ ... on Issue{ title body } } } } } } }`;
-  const out = gh(['api', 'graphql', '-f', `query=${q}`, '-f', `login=${mapping.project.owner}`, '-F', `number=${projectNumber}`]);
-  const nodes = JSON.parse(out).data[ownerField].projectV2.items.nodes;
+  const q = `query($login:String!,$number:Int!,$cursor:String){ ${ownerField}(login:$login){ projectV2(number:$number){ items(first:100, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ id fieldValues(first:10){ nodes{ ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } ... on ProjectV2ItemFieldNumberValue{ number field{ ... on ProjectV2FieldCommon{ name } } } } } content{ __typename ... on Issue{ number title body } ... on DraftIssue{ title body } } } } } } }`;
   const statusField = mapping.project.fields.status;
-  return nodes.map(n => {
-    const vals = n.fieldValues.nodes || [];
-    const sv = vals.find(v => v.field && v.field.name === statusField);
-    const num = fname => { const v = vals.find(v => v.field && v.field.name === fname); return (v && typeof v.number === 'number') ? v.number : null; };
-    return {
-      taskId: parseAutoaiId(n.content && n.content.body), status: sv ? sv.name : null, itemId: n.id,
-      estimate: num(mapping.project.fields.estimate), retry: num(mapping.project.fields.retry)
-    };
-  }).filter(i => i.taskId);
+  const items = [];
+  let cursor = null;
+  for (;;) {
+    const args = ['api', 'graphql', '-f', `query=${q}`, '-f', `login=${mapping.project.owner}`, '-F', `number=${projectNumber}`];
+    if (cursor) args.push('-f', `cursor=${cursor}`);
+    const conn = JSON.parse(ghFn(args)).data[ownerField].projectV2.items;
+    for (const n of conn.nodes || []) {
+      const vals = n.fieldValues.nodes || [];
+      const sv = vals.find(v => v.field && v.field.name === statusField);
+      const num = fname => { const v = vals.find(v => v.field && v.field.name === fname); return (v && typeof v.number === 'number') ? v.number : null; };
+      const content = n.content || {};
+      const marker = parseAutoaiId(content.body);
+      // taskId here is only the PARSED body marker (may be null): board
+      // membership is decided by classifyPullItems, never assumed here.
+      items.push({
+        taskId: marker, autoaiId: marker, status: sv ? sv.name : null, itemId: n.id,
+        issueNumber: (typeof content.number === 'number') ? content.number : null,
+        title: content.title || null, contentType: content.__typename || null,
+        estimate: num(mapping.project.fields.estimate), retry: num(mapping.project.fields.retry)
+      });
+    }
+    if (!conn.pageInfo || !conn.pageInfo.hasNextPage || !conn.pageInfo.endCursor) break;
+    cursor = conn.pageInfo.endCursor;
+  }
+  return items;
 }
 
-async function applyPull({ board, boardPath, projectRoot, mapping, projectNumber }) {
-  const items = fetchProjectItems(mapping, projectNumber);
+async function applyPull({ board, boardPath, projectRoot, mapping, projectNumber, ghFn = gh }) {
+  const items = fetchProjectItems(mapping, projectNumber, ghFn);
+  const cls = classifyPullItems(board, items);
+  for (const u of cls.unmapped) {
+    console.log(`[pull] unmapped ${u.kind} issueNumber=${u.issueNumber !== null ? u.issueNumber : '(none)'} title=${JSON.stringify(u.title)} status=${u.status || '(none)'} autoai_id=${u.autoaiId || '(no marker)'} — no board task; no mirror/write`);
+  }
+  for (const d of cls.duplicates) {
+    console.log(`[pull] duplicate autoai_id=${d.autoaiId} issueNumber=${d.issueNumber !== null ? d.issueNumber : '(none)'} canonical=#${d.canonicalIssueNumber !== null ? d.canonicalIssueNumber : '(none)'} status=${d.status || '(none)'} — non-canonical; no mirror/write`);
+  }
   const changes = planPullChanges(board, items);
   const backfills = planPullBackfills(board, items);
   if (!changes.length && !backfills.length) return changes;
@@ -364,15 +466,91 @@ async function applyPull({ board, boardPath, projectRoot, mapping, projectNumber
   return changes;
 }
 
-function findExistingIssue(repo, autoaiId) {
-  const out = gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '20',
+// --- Issue lookup by exact listing (TASK-C7-51) -------------------------------
+// Root cause of the 20 TASK-C7-12 duplicates: the old lookup went through
+// the GitHub SEARCH index (`--search "<id> in:body"`). Search lags newly
+// created issues, so a re-run minutes later found nothing and created a
+// fresh duplicate — repeatedly. The primary lookup is now an EXACT listing
+// of label-autoai issues (list endpoints are not search-index dependent),
+// matched on the whole-line `autoai_id: <id>` marker in the body (duplicates
+// share the title, so a title-prefix match alone would be ambiguous).
+// Search survives ONLY as a fallback when the listing itself throws.
+const ISSUE_LIST_LIMIT = 200;
+const ISSUE_REST_PAGE = 100;
+
+function normalizeIssueRow(r) {
+  return {
+    number: r.number,
+    url: r.url || r.html_url || null,
+    title: r.title || null,
+    body: r.body || ''
+  };
+}
+
+function findIssueByMarker(rows, autoaiId) {
+  const hits = (rows || []).map(normalizeIssueRow)
+    .filter(r => bodyHasExactMarker(r.body, autoaiId))
+    .sort((a, b) => a.number - b.number);
+  return hits[0] || null;
+}
+
+function buildIssueIndex(rows) {
+  const index = new Map();
+  for (const r of (rows || []).map(normalizeIssueRow)) {
+    const id = parseAutoaiId(r.body);
+    if (!id) continue;
+    const prev = index.get(id);
+    if (!prev || r.number < prev.number) index.set(id, r);
+  }
+  return index;
+}
+
+function listAutoaiIssues(repo, ghFn = gh) {
+  const out = ghFn(['issue', 'list', '--repo', repo, '--label', 'autoai',
+    '--state', 'all', '--limit', String(ISSUE_LIST_LIMIT),
+    '--json', 'number,url,title,body']);
+  let rows = JSON.parse(out || '[]').map(normalizeIssueRow);
+  if (rows.length >= ISSUE_LIST_LIMIT) {
+    // Full first page: there may be more. Paginate the exact REST listing
+    // (still no search index) and merge by issue number.
+    const byNumber = new Map(rows.map(r => [r.number, r]));
+    for (let page = 1; ; page++) {
+      const pageRows = JSON.parse(ghFn(['api',
+        `repos/${repo}/issues?state=all&labels=autoai&per_page=${ISSUE_REST_PAGE}&page=${page}`]) || '[]');
+      if (!pageRows.length) break;
+      for (const r of pageRows) {
+        const n = normalizeIssueRow(r);
+        if (!byNumber.has(n.number)) byNumber.set(n.number, n);
+      }
+      if (pageRows.length < ISSUE_REST_PAGE) break;
+    }
+    rows = [...byNumber.values()];
+  }
+  return rows;
+}
+
+// Fallback ONLY (listing threw): the pre-C7-51 search path, hardened to
+// return the lowest-numbered exact-marker hit instead of the first hit.
+function findViaSearch(repo, autoaiId, ghFn = gh) {
+  const out = ghFn(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '20',
     '--search', `${autoaiId} in:body`, '--json', 'number,url']);
   const rows = JSON.parse(out || '[]');
+  const hits = [];
   for (const row of rows) {
-    const viewed = JSON.parse(gh(['issue', 'view', String(row.number), '--repo', repo, '--json', 'body']));
-    if (bodyHasExactMarker(viewed.body, autoaiId)) return row;
+    const viewed = JSON.parse(ghFn(['issue', 'view', String(row.number), '--repo', repo, '--json', 'body']));
+    if (bodyHasExactMarker(viewed.body, autoaiId)) hits.push(row);
   }
-  return null;
+  hits.sort((a, b) => a.number - b.number);
+  return hits[0] || null;
+}
+
+function findExistingIssue(repo, autoaiId, ghFn = gh, index = null) {
+  if (index) return index.get(autoaiId) || null;
+  try {
+    return findIssueByMarker(listAutoaiIssues(repo, ghFn), autoaiId);
+  } catch (e) {
+    return findViaSearch(repo, autoaiId, ghFn);
+  }
 }
 
 // `issue: <TASK-ID> #<number> <url>` — consumed by feedback-ingest --github to
@@ -393,16 +571,16 @@ function collectLabels(plan) {
 // add label: 'autoai' not found") — ensure every mapped label exists first.
 // --force makes this idempotent (creates or updates description/color).
 const LABEL_COLORS = ['0362fc', 'd876e3', '0e8a16', 'fbca04', 'c2e0c6', '1d76db'];
-function ensureLabels(repo, labels) {
+function ensureLabels(repo, labels, ghFn = gh) {
   labels.forEach((name, i) => {
-    gh(['label', 'create', name, '--repo', repo, '--color', LABEL_COLORS[i % LABEL_COLORS.length],
+    ghFn(['label', 'create', name, '--repo', repo, '--color', LABEL_COLORS[i % LABEL_COLORS.length],
       '--description', 'AutoAiStartup sync (specs.md §12)', '--force']);
   });
 }
 
-function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
+function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT, ghFn = gh) {
   const repo = mapping.repo;
-  ensureLabels(repo, collectLabels(plan));
+  ensureLabels(repo, collectLabels(plan), ghFn);
   const ledger = loadStatusLedger(projectRoot);
   const owner = mapping.project.owner;
   // Resolve project + field/option IDs once (GraphQL, per GitHub docs).
@@ -410,7 +588,7 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
   const projQuery = `query($login:String!,$number:Int!){ ${ownerField}(login:$login){ projectV2(number:$number){ id
     fields(first:30){ nodes{ ... on ProjectV2FieldCommon { id name }
       ... on ProjectV2SingleSelectField { options { id name } } } } } } }`;
-  const projOut = gh(['api', 'graphql', '-f', `query=${projQuery}`, '-f', `login=${owner}`, '-F', `number=${projectNumber}`]);
+  const projOut = ghFn(['api', 'graphql', '-f', `query=${projQuery}`, '-f', `login=${owner}`, '-F', `number=${projectNumber}`]);
   const project = JSON.parse(projOut).data[ownerField].projectV2;
   const fields = {};
   for (const f of project.fields.nodes) {
@@ -419,22 +597,27 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
   const setField = (itemId, fieldName, valueKey, value) => {
     const field = fields[fieldName];
     if (!field || !value) return;
-    gh(['api', 'graphql', '-f',
+    ghFn(['api', 'graphql', '-f',
       `query=mutation($p:ID!,$i:ID!,$f:ID!,$v:String!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{${valueKey}:$v}}){ projectV2Item { id } } }`,
       '-f', `p=${project.id}`, '-f', `i=${itemId}`, '-f', `f=${field.id}`, '-f', `v=${value}`]);
   };
 
+  // Exact-listing index built once per apply (TASK-C7-51); on listing
+  // failure the per-task lookup falls back to search (never primary).
+  let issueIndex = null;
+  try { issueIndex = buildIssueIndex(listAutoaiIssues(repo, ghFn)); } catch (e) { issueIndex = null; }
+
   let created = 0, updated = 0, failed = 0;
   for (const t of plan.tasks) {
     try {
-      let existing = findExistingIssue(repo, t.autoai_id);
+      let existing = findExistingIssue(repo, t.autoai_id, ghFn, issueIndex);
       let number;
       let issueUrl = null;
       if (!existing) {
         const tmp = path.join(ROOT, '.agile_system', `.issuesync-${t.autoai_id}.md`);
         fs.writeFileSync(tmp, t.body);
         try {
-          const url = gh(['issue', 'create', '--repo', repo, '--title', t.title,
+          const url = ghFn(['issue', 'create', '--repo', repo, '--title', t.title,
             '--body-file', tmp, '--label', t.labels.join(',')]);
           number = Number((url.match(/#(\d+)/) || [])[1] || url.split('/').pop());
           issueUrl = issueUrlLine(t.autoai_id, number, url.trim(), repo).split(' ').slice(2).join(' ');
@@ -443,16 +626,16 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
       } else { number = existing.number; updated++; issueUrl = existing.url || null; }
       console.log(issueUrlLine(t.autoai_id, number, issueUrl, repo));
       if (t.close) {
-        try { gh(['issue', 'close', String(number), '--repo', repo]); }
+        try { ghFn(['issue', 'close', String(number), '--repo', repo]); }
         catch (e) { if (!/already closed/i.test(String((e.stderr || '') + (e.message || '')))) throw e; }
       } else {
         // Repair pass: an earlier fuzzy-match run may have closed this issue wrongly.
-        try { gh(['issue', 'reopen', String(number), '--repo', repo]); }
+        try { ghFn(['issue', 'reopen', String(number), '--repo', repo]); }
         catch (e) { /* already open — gh errors, ignore */ }
       }
       // Add to project, then set Status/Priority/Agent/Estimate/Retry fields.
-      const issueId = JSON.parse(gh(['issue', 'view', String(number), '--repo', repo, '--json', 'id'])).id;
-      const addOut = gh(['api', 'graphql', '-f',
+      const issueId = JSON.parse(ghFn(['issue', 'view', String(number), '--repo', repo, '--json', 'id'])).id;
+      const addOut = ghFn(['api', 'graphql', '-f',
         `query=mutation($p:ID!,$c:ID!){ addProjectV2ItemById(input:{projectId:$p,contentId:$c}){ item { id } } }`,
         '-f', `p=${project.id}`, '-f', `c=${issueId}`]);
       const itemId = JSON.parse(addOut).data.addProjectV2ItemById.item.id;
@@ -472,7 +655,7 @@ function applyPlan(plan, mapping, projectNumber, projectRoot = ROOT) {
           query: 'mutation($p:ID!,$i:ID!,$f:ID!,$v:Float!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{number:$v}}){ projectV2Item { id } } }',
           variables: { p: project.id, i: itemId, f: nf.id, v: w.value }
         }));
-        try { gh(['api', 'graphql', '--input', payloadPath]); }
+        try { ghFn(['api', 'graphql', '--input', payloadPath]); }
         finally { fs.rmSync(payloadPath, { force: true }); }
       }
       // Audit preservation: emit TASK_STATUS_UPDATED iff this status differs from
@@ -548,6 +731,11 @@ async function main(argv) {
       console.log(`[dry-run][pull] would change ${changes.length} task(s): ${changes.map(c => `${c.taskId}:${c.from}->${c.to}`).join(', ') || '(none)'}`);
       const bfs = planPullBackfills(board, items);
       console.log(`[dry-run][pull] would backfill ${bfs.length} field(s): ${bfs.map(b => `${b.taskId}.${b.field}=${b.to}`).join(', ') || '(none)'}`);
+      const cls = classifyPullItems(board, items);
+      const fmtUnmapped = u => `${u.kind}#${u.issueNumber !== null ? u.issueNumber : '?'}${u.title ? ` "${u.title}"` : ''} status=${u.status || '?'} autoai_id=${u.autoaiId || '(no marker)'}`;
+      console.log(`[dry-run][pull] unmapped ${cls.unmapped.length} item(s) (no board task — no mirror, no write): ${cls.unmapped.map(fmtUnmapped).join('; ') || '(none)'}`);
+      const fmtDup = d => `#${d.issueNumber !== null ? d.issueNumber : '?'} duplicate-of=#${d.canonicalIssueNumber !== null ? d.canonicalIssueNumber : '?'} autoai_id=${d.autoaiId} status=${d.status || '?'}`;
+      console.log(`[dry-run][pull] duplicate ${cls.duplicates.length} item(s) (non-canonical per autoai_id — no mirror, no write): ${cls.duplicates.map(fmtDup).join('; ') || '(none)'}`);
       console.log('[dry-run][pull] no board writes, no events emitted.');
       return 0;
     }
@@ -614,4 +802,4 @@ if (require.main === module) {
     .catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
 }
 
-module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, issueUrlLine, numberFieldWrites, planPullBackfills, writeBoardAtomic, _ledgerLib: ledgerLib };
+module.exports = { canonicalStatus, canonicalPriority, mapTask, validateMapping, buildPlan, resolveInstance, hasPlaceholder, applyInstanceGuard, collectLabels, bodyHasExactMarker, loadStatusLedger, appendTaskStatusEventSync, emitStatusEvent, parseAutoaiId, planPullChanges, classifyPullItems, issueUrlLine, numberFieldWrites, planPullBackfills, fetchProjectItems, findExistingIssue, findViaSearch, findIssueByMarker, listAutoaiIssues, buildIssueIndex, applyPlan, writeBoardAtomic, _ledgerLib: ledgerLib };
