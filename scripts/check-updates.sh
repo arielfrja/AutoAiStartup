@@ -75,9 +75,9 @@ known_script() {
     *) return 1 ;;
   esac
 }
-known_script_lib() { # $1 = basename under scripts/lib/ (TASK-C7-40)
+known_script_lib() { # $1 = basename under scripts/lib/ (TASK-C7-40; guard-v2.js TASK-C7-47)
   case "$1" in
-    event-ledger.js) return 0 ;;
+    event-ledger.js|guard-v2.js) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -161,7 +161,9 @@ sync_from_root() { # $1 = upstream root
     # github-project-sync / estimation-calibrate / event-store delegates by
     # relative path; propagate the whitelisted lib files in the same sync
     # run as their consumers so check-updates targets resolve the shared
-    # module instead of engaging standalone fallbacks.
+    # module instead of engaging standalone fallbacks. guard-v2.js
+    # (TASK-C7-47) is whitelisted the same way: ceremony-run.sh resolves
+    # it sibling-relative and fails open without it.
     if [ -d "$ROOT/scripts/lib" ]; then
       for f in "$ROOT/scripts/lib/"*.js "$ROOT/scripts/lib/"*.sh; do
         [ -e "$f" ] || continue

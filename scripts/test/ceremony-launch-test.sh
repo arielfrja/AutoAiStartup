@@ -108,6 +108,18 @@
 #     (C7-45 fixture) writes ZERO rows (delta + absolute preseeded-state case);
 #     (e) unwritable ledger path warns + increments the write-failure counter
 #     + ceremony still completes; (f) source greps for the ledger wiring.
+#  23 guard v2 (TASK-C7-47, council ruling §1-7): sync-pull-first dry-run
+#     fetch + positive receipt + durable findings queue/ack + finding
+#     classes + record-close sweep + mission strip — fixtures: pull-fail
+#     ->fire; receipt-unwritable ->fire; board-hash finding queued+acked
+#     on close then same-state enforce SKIP; unacked (ack stripped)
+#     refires; inbox poison (filename+content) absent from
+#     findings/receipt/mission while bug-delta>=3 fires churn_spike with
+#     CEO escalation; acceptance_ready/blocked_on_po/revenue/po-starved/
+#     dag_invalid/quota-live classes; record-close sweep stamps a closed
+#     estimated task on an enforce SKIP tick (idempotent second tick);
+#     mission strip fields on SKIP + FAIL page (and fire) when the
+#     generator fails; shadow receipt stays would_skip+action=fire.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -1194,10 +1206,40 @@ g_reset_state() { # re-arm IN_SESSION for next tick (guard state persists; lock 
 JSON
   printf '# fixture session log\n' > "$GPROJ/docs/meetings/fixture_session.md"
 }
+g_write_pull_stub() { # $1 = project root: github-project-sync.js --pull stub
+  # Mode via .agile_system/guard_pull_mode: ok (default: fetched_hash =
+  # local board projection hash), fail (exit 1), mismatch (zero hash).
+  mkdir -p "$1/scripts"
+  cat > "$1/scripts/github-project-sync.js" <<'STUB_EOF'
+const fs = require('fs'), path = require('path'), crypto = require('crypto');
+let root = process.cwd();
+const a = process.argv.slice(2);
+for (let i = 0; i < a.length; i++) { if (a[i] === '--project-root') root = a[i + 1]; }
+let mode = '';
+try { mode = fs.readFileSync(path.join(root, '.agile_system', 'guard_pull_mode'), 'utf8').trim(); } catch (e) {}
+if (mode === 'fail') { console.error('[dry-run][pull] stub pull failure'); process.exit(1); }
+if (mode === 'mismatch') { console.log('[dry-run][pull] fetched_hash=' + '0'.repeat(64)); process.exit(0); }
+let hash = 'none';
+try {
+  const b = JSON.parse(fs.readFileSync(path.join(root, '.agile_system', 'board.json'), 'utf8'));
+  const proj = (b.tasks || []).map(t => [t.id, t.state, t.assignee]).sort((x, y) => String(x[0]).localeCompare(String(y[0])));
+  hash = crypto.createHash('sha256').update(JSON.stringify(proj)).digest('hex');
+} catch (e) {}
+console.log('[dry-run][pull] would change 0 task(s): (none)');
+console.log('[dry-run][pull] fetched_hash=' + hash);
+STUB_EOF
+}
+g_write_ssot_schedule() { # $1 = project root: minimal SSOT + micro-roster schedule (workload hook needs a catalog)
+  mkdir -p "$1/.agile_system"
+  printf '%s\n' '{"repo":"fixture/repo","identity":{"agent_apps":{"dev-agent":{},"sm-agent":{},"qa-agent":{},"tech-lead-agent":{},"devops-agent":{},"po-agent":{},"cmo-agent":{},"cs-agent":{}}}}' > "$1/.agile_system/github-project.json"
+  printf '%s\n' '{"active_agents":["dev-agent","sm-agent","qa-agent","tech-lead-agent","devops-agent"]}' > "$1/.agile_system/schedule.json"
+}
 g_setup() { # $1 = board.json path: fresh guard project (wiping guard state)
   rm -rf -- "$GPROJ"
   mkdir -p "$GPROJ/.agile_system/meetings" "$GPROJ/docs/meetings" "$GPROJ/docs/feedback/inbox"
   cp "$1" "$GPROJ/.agile_system/board.json"
+  g_write_pull_stub "$GPROJ"
+  g_write_ssot_schedule "$GPROJ"
   g_reset_state
   : > "$PATH_CAPTURE"
 }
@@ -1238,7 +1280,7 @@ printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee
 g_reset_state
 _before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
 [ "$_after" -gt "$_before" ]; check "guard-hashchange-fires" $?
-g_log | grep -q "hash-board-changed"; check "guard-hashchange-finding-logged" $?
+g_log | grep -q "board_hash_changed"; check "guard-hashchange-finding-logged" $?
 g_reset_state
 _before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
 [ "$_after" = "$_before" ]; check "guard-hashstable-skips-again" $?
@@ -1248,7 +1290,7 @@ printf '{"tasks":[{"id":"TASK-G1","state":"DEV_EXECUTION","assignee":"dev-agent"
 g_setup "$BF"
 g_tick >/dev/null 2>&1
 [ "$(g_calls)" -ge 1 ]; check "guard-active-participant-fires" $?
-g_log | grep -q "active-participant"; check "guard-active-participant-finding" $?
+g_log | grep -q "active_participant"; check "guard-active-participant-finding" $?
 
 # (c) ACTIVE stalled >4h (ledger transition 10h ago), non-participant owner -> fires
 printf '{"tasks":[{"id":"TASK-G2","state":"DEV_EXECUTION","assignee":"cmo-agent","created":"%s"}]}\n' "$OLD_ISO" > "$BF"
@@ -1257,14 +1299,14 @@ mkdir -p "$GPROJ/.agile_system/events"
 printf '{"eventType":"TASK_STATUS_UPDATED","timestamp":"%s","payload":{"taskId":"TASK-G2","to":"DEV_EXECUTION"}}\n' "$OLD_ISO" > "$GPROJ/.agile_system/events/2026-01-01T00-00-00-000Z-TASK_STATUS_UPDATED-test.json"
 g_tick >/dev/null 2>&1
 [ "$(g_calls)" -ge 1 ]; check "guard-stalled-fires" $?
-g_log | grep -q "active-stalled"; check "guard-stalled-finding" $?
+g_log | grep -q "active_stalled"; check "guard-stalled-finding" $?
 
 # (e) corrupt board -> fail-open fires + WARN finding
 printf 'not json{\n' > "$BF"
 g_setup "$BF"
 g_tick >/dev/null 2>&1
 [ "$(g_calls)" -ge 1 ]; check "guard-corrupt-board-failopen-fires" $?
-g_log | grep -q "failopen-board-unreadable"; check "guard-corrupt-board-warn-logged" $?
+g_log | grep -q "failopen_board_unreadable"; check "guard-corrupt-board-warn-logged" $?
 
 # (f) heartbeat: last full >6h ago + ACTIVE (fresh, non-participant) -> fires despite unchanged hash
 printf '{"tasks":[{"id":"TASK-G3","state":"DEV_EXECUTION","assignee":"cmo-agent","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
@@ -1278,7 +1320,7 @@ PY
 g_reset_state
 _before="$(g_calls)"; g_tick >/dev/null 2>&1; _after="$(g_calls)"
 [ "$_after" -gt "$_before" ]; check "guard-heartbeat-6h-fires" $?
-g_log | grep -q "heartbeat-6h-active"; check "guard-heartbeat-finding" $?
+g_log | grep -q "heartbeat_6h_active"; check "guard-heartbeat-finding" $?
 
 # --------------------------------------------------------------------- 22 --
 echo "--- [22] invoke ledger schema v1 (TASK-C7-46) ---"
@@ -1311,7 +1353,7 @@ for r in rows:
     assert r["attempt"] == 1 and r["result"] == "reply" and r["reply_present"] is True, r
     assert r["cpu_s"] is None and r["tokens"] is None, r
     assert r["model_tier"] == "opencode/deepseek-v4.1-flash-free", r
-    assert r["trigger_reason"] == "guard_finding:first-tick-no-guard-state", r
+    assert r["trigger_reason"] == "guard_finding:first_tick_no_guard_state", r
     assert isinstance(r["wall_s"], (int, float)) and r["wall_s"] >= 0, r
     assert r["ceremony_run_id"].startswith("run-"), r
     assert r["invoke_id"].startswith(r["ceremony_run_id"] + ":inv-"), r
@@ -1414,6 +1456,8 @@ l_tick() { # $1 = guard mode
 }
 rm -rf -- "$LPROJ"
 mkdir -p "$LPROJ/.agile_system/meetings" "$LPROJ/docs/meetings" "$LPROJ/docs/feedback/inbox"
+g_write_pull_stub "$LPROJ"
+g_write_ssot_schedule "$LPROJ"
 printf '{"tasks":[{"id":"TASK-LR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-LR2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" \
   > "$LPROJ/.agile_system/board.json"
 l_reset_state
@@ -1440,6 +1484,8 @@ echo "--- [22d-abs] preseeded guard state: first-ever tick is an enforce SKIP ->
 LPROJ2="$TESTROOT/ledger-guard-preseeded"
 rm -rf -- "$LPROJ2"
 mkdir -p "$LPROJ2/.agile_system/meetings" "$LPROJ2/docs/meetings" "$LPROJ2/docs/feedback/inbox"
+g_write_pull_stub "$LPROJ2"
+g_write_ssot_schedule "$LPROJ2"
 printf '{"tasks":[{"id":"TASK-L1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-L2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" \
   > "$LPROJ2/.agile_system/board.json"
 _BOARD_H="$(python3 - <<'PY'
@@ -1481,6 +1527,237 @@ COUNTER_FILE="$PROJ/.agile_system/invoke_ledger_write_failures"
 CF_VAL="$(cat "$COUNTER_FILE" 2>/dev/null || echo absent)"
 [ "$CF_VAL" = "3" ]; check "c7-46-write-failure-counter-incremented-per-row (counter=$CF_VAL)" $?
 [ ! -e "$LEDGER_BAD" ]; check "c7-46-write-failure-no-ledger-created" $?
+
+# --------------------------------------------------------------------- 23 --
+echo "--- [23] guard v2 (TASK-C7-47, council ruling §1-7) ---"
+grep -qF 'lib/guard-v2.js' "$RUN_SRC"; check "c7-47-guard-module-wired" $?
+grep -qF 'guard_receipt.json' "$RUN_SRC"; check "c7-47-receipt-wired" $?
+grep -qF 'ack --project-root' "$RUN_SRC"; check "c7-47-phase3-ack-wired" $?
+grep -qF 'record_close_sweep' "$RUN_SRC"; check "c7-47-sweep-hook-wired" $?
+grep -qF 'BEGIN EXTERNAL CONTENT (source: guard findings' "$REPO_ROOT/scripts/lib/guard-v2.js"
+check "c7-47-findings-note-fenced-untrusted-SEC12.9" $?
+g_receipt_field() { # $1 = receipt field name -> printed scalar/list
+  python3 - "$GPROJ/.agile_system/guard_receipt.json" "$1" <<'PY'
+import json, sys
+try:
+    r = json.load(open(sys.argv[1]))
+except Exception:
+    print(''); sys.exit(0)
+v = r.get(sys.argv[2], '')
+print(','.join(str(x) for x in v) if isinstance(v, list) else v)
+PY
+}
+g_ready_board() { printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-GR2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" > "$BF"; }
+
+echo "--- [23a] pull-fail -> enforce FIRES (fail-open), receipt pull_ok=false ---"
+g_ready_board; g_setup "$BF"
+g_tick shadow >/dev/null 2>&1
+printf 'fail\n' > "$GPROJ/.agile_system/guard_pull_mode"
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-pull-fail-enforce-fires" $?
+[ "$(g_receipt_field pull_ok)" = "False" ]; check "c7-47-pull-fail-receipt-pull_ok-false" $?
+[ "$(g_receipt_field verdict)" = "fire" ]; check "c7-47-pull-fail-receipt-verdict-fire" $?
+g_log | grep -q "pull_failed"; check "c7-47-pull-fail-finding-logged" $?
+rm -f "$GPROJ/.agile_system/guard_pull_mode"
+
+echo "--- [23b] receipt unwritable -> enforce FIRES despite would-skip candidate ---"
+rm -f "$GPROJ/.agile_system/guard_receipt.json"; mkdir -p "$GPROJ/.agile_system/guard_receipt.json"
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-receipt-unwritable-enforce-fires" $?
+rmdir "$GPROJ/.agile_system/guard_receipt.json"
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" = "$_before" ]; check "c7-47-receipt-writable-again-enforce-skips" $?
+
+echo "--- [23c] finding queued + ceremony_ack on close -> baseline advances -> same-state SKIP ---"
+g_ready_board; g_setup "$BF"
+g_tick shadow >/dev/null 2>&1
+printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-GR2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"},{"id":"TASK-GRX","state":"CLOSED","assignee":"dev-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" "$NOW_ISO" > "$GPROJ/.agile_system/board.json"
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-boardhash-finding-fires" $?
+python3 - "$GPROJ/.agile_system/guard_findings.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+find = [r for r in rows if r.get('kind') == 'finding' and r.get('class') == 'board_hash_changed']
+ack = [r for r in rows if r.get('kind') == 'ceremony_ack']
+assert find, rows
+assert ack and find[-1]['id'] in ack[-1].get('finding_ids', []), ack
+for r in find:
+    assert 'title' not in r and 'description' not in r and 'content' not in r, r
+PY
+check "c7-47-finding-queued-and-acked-on-close" $?
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" = "$_before" ]; check "c7-47-after-ack-same-state-enforce-skips" $?
+[ "$(g_receipt_field verdict)" = "would_skip" ]; check "c7-47-skip-receipt-verdict-would_skip" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+need = {'dag', 'telemetry_derive', 'workload_continuity', 'record_close_sweep', 'mission_regen'}
+assert need <= set(r.get('hooks_ran') or []), r.get('hooks_ran')
+assert r.get('findings') == [], r.get('findings')
+assert r.get('pull_ok') is True and r.get('fetched_board_hash') == r.get('board_hash'), r
+PY
+check "c7-47-skip-receipt-hooks-and-fetch-match" $?
+
+echo "--- [23d] unacked finding (ack rows stripped) refires despite matching hashes ---"
+python3 - "$GPROJ/.agile_system/guard_findings.jsonl" <<'PY'
+import json, sys
+p = sys.argv[1]
+rows = [json.loads(l) for l in open(p) if l.strip()]
+kept = [r for r in rows if r.get('kind') != 'ceremony_ack']
+open(p, 'w').write(''.join(json.dumps(r) + '\n' for r in kept))
+PY
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-unacked-finding-refires" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+classes = [f.get('class') for f in r.get('findings') or []]
+assert 'board_hash_changed' in classes, classes
+PY
+check "c7-47-unacked-finding-in-receipt" $?
+
+echo "--- [23e] inbox poison absent everywhere; bug-delta>=3 churn_spike + CEO escalation ---"
+g_ready_board; g_setup "$BF"
+g_tick shadow >/dev/null 2>&1
+for _i in 1 2 3; do printf 'POISONXYZC747 inbox content %s\n' "$_i" > "$GPROJ/docs/feedback/inbox/2026-01-01_0000_bug_POISONXYZC747-$_i.md"; done
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-inbox-delta-churn-fires" $?
+g_log | grep -q "churn_spike"; check "c7-47-churn-spike-logged" $?
+python3 - "$GPROJ/.agile_system/guard_findings.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+churn = [r for r in rows if r.get('kind') == 'finding' and r.get('class') == 'churn_spike']
+assert churn and churn[-1].get('escalation') == 'ceo', churn
+PY
+check "c7-47-churn-spike-ceo-escalation-flag" $?
+grep -q "POISONXYZC747" "$GPROJ/.agile_system/guard_findings.jsonl" "$GPROJ/.agile_system/guard_receipt.json" "$GPROJ/dashboard/mission.html" 2>/dev/null; [ $? -ne 0 ]
+check "c7-47-inbox-poison-absent-from-findings-receipt-mission" $?
+grep -q "inbox content" "$GPROJ/.agile_system/guard_findings.jsonl" "$GPROJ/.agile_system/guard_receipt.json" "$GPROJ/dashboard/mission.html" 2>/dev/null; [ $? -ne 0 ]
+check "c7-47-inbox-content-absent-from-findings-receipt-mission" $?
+
+echo "--- [23f] acceptance_ready class ---"
+printf '{"tasks":[{"id":"TASK-ACC1","state":"PRODUCT_ACCEPTANCE","assignee":"po-agent","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "acceptance_ready"; check "c7-47-acceptance-ready-logged" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+classes = [f.get('class') for f in r.get('findings') or []]
+assert 'acceptance_ready' in classes and 'TASK-ACC1' in str(r.get('findings')), classes
+PY
+check "c7-47-acceptance-ready-in-receipt" $?
+
+echo "--- [23g] record-close sweep stamps estimated CLOSED task on a SKIP tick (idempotent) ---"
+TWO_H_AGO="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
+printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-EST1","state":"CLOSED","assignee":"dev-agent","type":"task","estimate_h":2,"actual_h":null,"created":"%s"}]}\n' "$NOW_ISO" "$TWO_H_AGO" > "$BF"
+g_setup "$BF"
+mkdir -p "$GPROJ/.agile_system/events" "$GPROJ/src/engine"
+cp "$REPO_ROOT/scripts/estimation-calibrate.js" "$GPROJ/scripts/estimation-calibrate.js"
+cp "$REPO_ROOT/src/engine/estimation-calibration.js" "$GPROJ/src/engine/estimation-calibration.js"
+python3 - "$GPROJ/.agile_system/events" "$TWO_H_AGO" "$NOW_ISO" <<'PY'
+import json, os, sys
+d, t0, t1 = sys.argv[1:4]
+ev = lambda to, ts, n: {"eventType": "TASK_STATUS_UPDATED", "timestamp": ts, "payload": {"taskId": "TASK-EST1", "to": to}}
+json.dump(ev("IN_PROGRESS", t0, 0), open(os.path.join(d, "2026-01-01T00-00-00-000Z-TASK_STATUS_UPDATED-est0.json"), "w"))
+json.dump(ev("CLOSED", t1, 1), open(os.path.join(d, "2026-01-01T01-00-00-000Z-TASK_STATUS_UPDATED-est1.json"), "w"))
+PY
+g_tick shadow >/dev/null 2>&1
+python3 - "$GPROJ/.agile_system/board.json" <<'PY'
+import json, sys
+b = json.load(open(sys.argv[1]))
+t = [x for x in b['tasks'] if x['id'] == 'TASK-EST1'][0]
+assert isinstance(t.get('actual_h'), (int, float)) and t['actual_h'] > 0, t
+PY
+check "c7-47-sweep-records-actual-tick1" $?
+python3 - "$GPROJ/.agile_system/board.json" <<'PY'
+import json, sys
+p = sys.argv[1]; b = json.load(open(p))
+for x in b['tasks']:
+    if x['id'] == 'TASK-EST1': x['actual_h'] = None
+json.dump(b, open(p, 'w'))
+PY
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" = "$_before" ]; check "c7-47-sweep-skip-tick-zero-invocations" $?
+python3 - "$GPROJ/.agile_system/board.json" "$GPROJ/.agile_system/estimation_calibration.json" <<'PY'
+import json, sys
+b = json.load(open(sys.argv[1]))
+t = [x for x in b['tasks'] if x['id'] == 'TASK-EST1'][0]
+assert isinstance(t.get('actual_h'), (int, float)) and t['actual_h'] > 0, t
+store = json.load(open(sys.argv[2]))
+assert store['global']['sample_count'] >= 1, store
+PY
+check "c7-47-sweep-records-actual-on-skip-tick-estimate-pair-present" $?
+g_log | grep -q "record-close sweep candidates=1 recorded=1 failed=0 starved_left=0"
+check "c7-47-sweep-audit-line-zero-starved" $?
+_A1="$(python3 -c "import json;b=json.load(open('$GPROJ/.agile_system/board.json'));print([x['actual_h'] for x in b['tasks'] if x['id']=='TASK-EST1'][0])")"
+g_reset_state; g_tick enforce >/dev/null 2>&1
+_A2="$(python3 -c "import json;b=json.load(open('$GPROJ/.agile_system/board.json'));print([x['actual_h'] for x in b['tasks'] if x['id']=='TASK-EST1'][0])")"
+[ "$_A1" = "$_A2" ]; check "c7-47-sweep-second-tick-idempotent" $?
+
+echo "--- [23h] mission strip fields on SKIP; generator failure -> FAIL page + fire ---"
+grep -q 'id="guard-strip"' "$GPROJ/dashboard/mission.html"; check "c7-47-mission-strip-present" $?
+grep -q "verdict=<strong>SKIP</strong>" "$GPROJ/dashboard/mission.html"; check "c7-47-mission-strip-verdict-skip" $?
+grep -q "pull=OK" "$GPROJ/dashboard/mission.html"; check "c7-47-mission-strip-pull-ok" $?
+grep -q "next_floor_due=" "$GPROJ/dashboard/mission.html"; check "c7-47-mission-strip-next-floor" $?
+grep -q "generated_at=" "$GPROJ/dashboard/mission.html"; check "c7-47-mission-strip-generated-at" $?
+printf 'process.exit(1);\n' > "$GPROJ/scripts/generate-mission-page.js"
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-mission-generator-failure-fires" $?
+grep -q "FAIL" "$GPROJ/dashboard/mission.html"; check "c7-47-mission-fail-page-written" $?
+grep -q "verdict=<strong>SKIP</strong>" "$GPROJ/dashboard/mission.html"; [ $? -ne 0 ]
+check "c7-47-mission-fail-page-no-stale-green" $?
+rm -f "$GPROJ/scripts/generate-mission-page.js"
+
+echo "--- [23i] shadow receipt: would_skip + action fire, ceremony still fires ---"
+g_ready_board; g_setup "$BF"
+g_tick shadow >/dev/null 2>&1
+g_reset_state
+_before="$(g_calls)"; g_tick shadow >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" -gt "$_before" ]; check "c7-47-shadow-still-fires-ceremony" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r.get('mode') == 'shadow' and r.get('verdict') == 'would_skip' and r.get('action') == 'fire', r
+PY
+check "c7-47-shadow-receipt-would-skip-action-fire" $?
+
+echo "--- [23j] quota_high live-only (>=0.80 fresh live_file; stale never high) ---"
+g_ready_board; g_setup "$BF"
+printf '{"utilization":0.9,"observed_at":"%s"}\n' "$NOW_ISO" > "$GPROJ/.agile_system/quota_source.json"
+g_tick shadow >/dev/null 2>&1
+g_log | grep -q "quota_high"; check "c7-47-quota-live-high-finding" $?
+printf '{"utilization":0.9,"observed_at":"2026-01-01T00:00:00.000Z"}\n' > "$GPROJ/.agile_system/quota_source.json"
+g_reset_state; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "quota_high"; [ $? -ne 0 ]; check "c7-47-quota-stale-not-high" $?
+rm -f "$GPROJ/.agile_system/quota_source.json"
+
+echo "--- [23k] revenue_signal / blocked_on_po / po_starved_change classes ---"
+printf '{"tasks":[{"id":"TASK-REV1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"cmo-agent","title":"GTM push","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "revenue_signal"; check "c7-47-revenue-signal-cmo-ready" $?
+printf '{"tasks":[{"id":"TASK-BP1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","title":"3d deletion (BLOCKED-ON-PO-SIGNOFF)","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "blocked_on_po"; check "c7-47-blocked-on-po-finding" $?
+grep -q "3d deletion" "$GPROJ/.agile_system/guard_receipt.json" "$GPROJ/.agile_system/guard_findings.jsonl" 2>/dev/null; [ $? -ne 0 ]
+check "c7-47-blocked-on-po-title-text-not-in-receipt-or-queue" $?
+g_ready_board; g_setup "$BF"
+printf '%s\n' '{"active_agents":["dev-agent","sm-agent","qa-agent","tech-lead-agent","devops-agent","po-agent"]}' > "$GPROJ/.agile_system/schedule.json"
+g_tick shadow >/dev/null 2>&1
+g_log | grep -q "po_starved_change"; check "c7-47-po-starved-change-finding" $?
+
+echo "--- [23l] dag_invalid class ---"
+printf '{"tasks":[{"id":"TASK-D1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","depends_on":["TASK-D2"],"created":"%s"},{"id":"TASK-D2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","depends_on":["TASK-D1"],"created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" > "$BF"
+g_setup "$BF"; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "dag_invalid"; check "c7-47-dag-invalid-finding" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

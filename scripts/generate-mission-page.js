@@ -4,6 +4,8 @@
  *
  * Reads file-derived truth only (no server, no network):
  *   .agile_system/ceremony_state.json, telemetry.json, board.json (required),
+ *   .agile_system/guard_receipt.json + micro_guard_state.json (TASK-C7-47
+ *   status strip, optional — see below),
  *   .agile_system/github-project.json (SSOT: repo + Project URL/title + agent_apps),
  *   quota from telemetry.current.quota block (TASK-C7-18 R1; null = unknown — stale snapshot never presented as current),
  *   docs/meetings session .md listing, .agile_system/agent_workspaces context.md
@@ -13,6 +15,17 @@
  * the GitHub Project deep-link anchor is the single allowed external URL).
  * Output is deterministic: sorted entries, no volatile timestamps, so re-runs
  * are byte-identical. All file-derived text is HTML-escaped.
+ *
+ * Guard status strip (TASK-C7-47, UX amendment): the first section on the
+ * page renders the latest guard receipt — generated_at (the receipt ts,
+ * never wall-clock now, preserving determinism), verdict
+ * (SKIP/FINDING/FULL from receipt.strip_verdict, else derived), finding
+ * classes (metadata only), pull OK/FAIL, and next_floor_due (receipt
+ * value, else last_full_micro_at+6h from guard state). With no receipt
+ * the strip renders verdict STALE instead of silently looking current.
+ * A generator FAILURE is handled by the caller (ceremony-run guard tick
+ * overwrites mission.html with a minimal FAIL page) — this script still
+ * exits 2 writing nothing when board.json is missing, by contract.
  *
  * Missing optional files render as "unavailable" and exit 0. A missing or
  * unreadable board.json is fatal (exit 2): counts are the point of the page.
@@ -136,7 +149,32 @@ function unavailable() {
   return '<p><em>unavailable</em></p>';
 }
 
-function buildHtml(root, board, ceremony, telemetry, snapshot, ssot) {
+function guardStripFields(receipt, guardState) {
+  const fallbackFloor = () => {
+    const lf = guardState && guardState.last_full_micro_at;
+    const ms = typeof lf === 'string' ? Date.parse(lf) : NaN;
+    return Number.isNaN(ms) ? 'unavailable' : new Date(ms + 6 * 3600000).toISOString();
+  };
+  if (!receipt || typeof receipt !== 'object') {
+    return { generated_at: 'unavailable', verdict: 'STALE', findings: 'unavailable', pull: 'FAIL', next_floor_due: fallbackFloor() };
+  }
+  const findings = Array.isArray(receipt.findings) ? receipt.findings : [];
+  const classes = [...new Set(findings.map((f) => f && typeof f.class === 'string' ? f.class : '').filter(Boolean))];
+  let verdict = typeof receipt.strip_verdict === 'string' ? receipt.strip_verdict : '';
+  if (!['SKIP', 'FINDING', 'FULL'].includes(verdict)) {
+    if (receipt.verdict === 'would_skip') verdict = receipt.action === 'fire' ? 'FULL' : 'SKIP';
+    else verdict = classes.length ? 'FINDING' : 'FULL';
+  }
+  return {
+    generated_at: typeof receipt.ts === 'string' && receipt.ts ? receipt.ts : 'unavailable',
+    verdict,
+    findings: classes.length ? classes.join(', ') : 'none',
+    pull: receipt.pull_ok === true ? 'OK' : 'FAIL',
+    next_floor_due: typeof receipt.next_floor_due === 'string' && receipt.next_floor_due ? receipt.next_floor_due : fallbackFloor(),
+  };
+}
+
+function buildHtml(root, board, ceremony, telemetry, snapshot, ssot, receipt, guardState) {
   const agile = path.join(root, '.agile_system');
 
   // --- meetings: newest 50, newest first (filename order is chronological), sorted = deterministic
@@ -204,6 +242,12 @@ function buildHtml(root, board, ceremony, telemetry, snapshot, ssot) {
   lines.push('</style>');
   lines.push('</head>');
   lines.push('<body id="mission">');
+
+  // guard status strip (TASK-C7-47): alive/last-check/why/next-floor at a glance
+  const strip = guardStripFields(receipt, guardState);
+  lines.push('<section id="guard-strip">');
+  lines.push(`<p>Guard: generated_at=<time>${escapeHtml(strip.generated_at)}</time> · verdict=<strong>${escapeHtml(strip.verdict)}</strong> · findings=${escapeHtml(strip.findings)} · pull=${escapeHtml(strip.pull)} · next_floor_due=${escapeHtml(strip.next_floor_due)}</p>`);
+  lines.push('</section>');
 
   // header: Project deep-link (the one allowed external URL) + mirror label
   lines.push('<header>');
@@ -366,8 +410,10 @@ function main(argv) {
   const telemetry = readJsonOptional(path.join(agile, 'telemetry.json'));
   const snapshot = readJsonOptional(path.join(agile, 'system_snapshot.json'));
   const ssot = readJsonOptional(path.join(agile, 'github-project.json'));
+  const receipt = readJsonOptional(path.join(agile, 'guard_receipt.json'));
+  const guardState = readJsonOptional(path.join(agile, 'micro_guard_state.json'));
 
-  const html = buildHtml(root, board, ceremony, telemetry, snapshot, ssot);
+  const html = buildHtml(root, board, ceremony, telemetry, snapshot, ssot, receipt, guardState);
   const out = opts.out ? path.resolve(opts.out) : path.join(root, 'dashboard', 'mission.html');
   try {
     fs.mkdirSync(path.dirname(out), { recursive: true });
