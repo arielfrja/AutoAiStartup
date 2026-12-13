@@ -1759,5 +1759,25 @@ printf '{"tasks":[{"id":"TASK-D1","state":"SPRINT_BACKLOG_REFINEMENT","assignee"
 g_setup "$BF"; g_tick shadow >/dev/null 2>&1
 g_log | grep -q "dag_invalid"; check "c7-47-dag-invalid-finding" $?
 
+echo "--- [23m] sweep derivation-null (legacy pre-ledger close) audited, does not block SKIP ---"
+printf '{"tasks":[{"id":"TASK-GR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-EST2","state":"CLOSED","assignee":"dev-agent","type":"task","estimate_h":1,"actual_h":null,"created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" > "$BF"
+g_setup "$BF"
+cp "$REPO_ROOT/scripts/estimation-calibrate.js" "$GPROJ/scripts/estimation-calibrate.js"
+mkdir -p "$GPROJ/src/engine"
+cp "$REPO_ROOT/src/engine/estimation-calibration.js" "$GPROJ/src/engine/estimation-calibration.js"
+g_tick shadow >/dev/null 2>&1
+g_log | grep -q "record-close sweep candidates=1 recorded=0 failed=1 starved_left=1"
+check "c7-47-sweep-legacy-derivation-null-audit-line" $?
+g_reset_state
+_before="$(g_calls)"; g_tick enforce >/dev/null 2>&1; _after="$(g_calls)"
+[ "$_after" = "$_before" ]; check "c7-47-sweep-legacy-failure-does-not-block-enforce-skip" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert 'record_close_sweep' in (r.get('hooks_ran') or []), r.get('hooks_ran')
+assert r.get('verdict') == 'would_skip' and r.get('action') == 'skip', r
+PY
+check "c7-47-sweep-hook-in-receipt-despite-legacy-starved" $?
+
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
