@@ -37,8 +37,9 @@
  *     Phase-3 ceremony close (SM acknowledgement): if the pending snapshot
  *     matches this run, appends one `ceremony_ack` row to
  *     guard_findings.jsonl referencing the consumed finding ids, advances
- *     the guard baselines (board/PR hashes, inbox counts, starved set)
- *     from the snapshot, and stamps last_full_micro_at=now. Baselines
+ *     the guard baselines (board/PR hashes, inbox counts, starved set,
+ *     blocked-on-po title-marker task-id set) from the snapshot, and
+ *     stamps last_full_micro_at=now. Baselines
  *     therefore advance ONLY after a full ceremony closed AND acked;
  *     a crashed/paused ceremony leaves findings unacked and they re-fire.
  *   note --project-root P
@@ -54,10 +55,21 @@
  *                              ledger transition in >4h (created fallback)
  *   acceptance_ready           task in PRODUCT_ACCEPTANCE (alias
  *                              READY_FOR_ACCEPTANCE) — PO queue, not micro's
- *   blocked_on_po              non-CLOSED task whose title/description
- *                              carries BLOCKED-ON-PO[-SIGNOFF] (predicate
- *                              read locally; only the task id is emitted),
- *                              or a BLOCKED task assigned to po-agent
+ *   blocked_on_po              CHANGE-ONLY (TASK-C7-52): non-CLOSED task
+ *                              whose TITLE carries the exact case-sensitive
+ *                              token BLOCKED-ON-PO and whose id is NOT in
+ *                              the acked baseline set
+ *                              (micro_guard_state blocked_on_po_task_ids,
+ *                              advanced only by `ack` from the pending
+ *                              snapshot). Description text never qualifies;
+ *                              steady-state gated tasks already baselined
+ *                              do not re-fire, and a task leaving the set
+ *                              updates the baseline silently at the next
+ *                              ack. Legacy state without the field counts
+ *                              as an empty baseline (first tick after this
+ *                              change fires once per title-marker task,
+ *                              then ack baselines it). Only newly-blocked
+ *                              task ids are emitted (SEC-03).
  *   po_starved_change          po-agent newly entered the STARVED set
  *                              (workload-continuity ready+active==0 among
  *                              evaluated roles) vs the acked baseline
@@ -335,15 +347,20 @@ function evaluate(opts) {
   const acceptance = tasks.filter((t) => t && ACCEPTANCE_STATES.has(t.state));
   if (acceptance.length) push('acceptance_ready', 'board', acceptance.map((t) => t.id));
 
-  const blockedPo = tasks.filter((t) => {
-    if (!t || t.state === 'CLOSED') return false;
-    const hay = `${t.title || ''} ${t.description || ''}`;
-    return /BLOCKED[-_]ON[-_]PO/i.test(hay) || (t.assignee === 'po-agent' && t.state === 'BLOCKED');
-  });
-  if (blockedPo.length) push('blocked_on_po', 'board', blockedPo.map((t) => t.id));
+  // TASK-C7-52: title-marker AND change-only. Title only, exact
+  // case-sensitive BLOCKED-ON-PO token; description mentions never fire.
+  // Fires only for ids not in the acked baseline set (absent field in a
+  // legacy state = empty baseline); leaving the set is silent here and
+  // the acked baseline shrinks at the next ack (pending snapshot below).
+  const gstate = readJsonSafe(path.join(agile, 'micro_guard_state.json'), null);
+  const blockedPoTitleIds = tasks.filter((t) => t && t.state !== 'CLOSED'
+    && String(t.title || '').includes('BLOCKED-ON-PO')).map((t) => t.id);
+  const prevBlockedPoIds = new Set(gstate && Array.isArray(gstate.blocked_on_po_task_ids)
+    ? gstate.blocked_on_po_task_ids.filter((v) => typeof v === 'string') : []);
+  const newlyBlockedPo = blockedPoTitleIds.filter((id) => !prevBlockedPoIds.has(id));
+  if (newlyBlockedPo.length) push('blocked_on_po', 'board', newlyBlockedPo);
 
   const starvedInfo = computeStarved(root, board, tasks);
-  const gstate = readJsonSafe(path.join(agile, 'micro_guard_state.json'), null);
   const prevStarved = gstate && Array.isArray(gstate.starved_agents) ? gstate.starved_agents : [];
   if (starvedInfo.starved.includes('po-agent') && !prevStarved.includes('po-agent')) {
     push('po_starved_change', 'workload', []);
@@ -476,6 +493,7 @@ function evaluate(opts) {
     inbox_count: inboxInfo.total,
     inbox_by_type: inboxInfo.byType,
     starved_agents: starvedInfo.starved,
+    blocked_on_po_task_ids: [...blockedPoTitleIds].sort(),
     pull_ok: pullOk,
     fetched_hash: fetchedHash || null,
     pending_ids: pendingIds,
@@ -552,6 +570,9 @@ function ackPending(root, runId) {
   if (typeof pending.inbox_count === 'number') st.inbox_count = pending.inbox_count;
   if (pending.inbox_by_type && typeof pending.inbox_by_type === 'object') st.inbox_by_type = pending.inbox_by_type;
   if (Array.isArray(pending.starved_agents)) st.starved_agents = pending.starved_agents;
+  if (Array.isArray(pending.blocked_on_po_task_ids)) {
+    st.blocked_on_po_task_ids = pending.blocked_on_po_task_ids.filter((v) => typeof v === 'string');
+  }
   st.last_full_micro_at = nowIso;
   if (pending.ts) st.last_check_at = pending.ts;
   try { writeJsonAtomic(stateFile, st); } catch { /* warn-only at call site */ }

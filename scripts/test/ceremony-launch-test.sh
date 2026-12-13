@@ -120,6 +120,12 @@
 #     estimated task on an enforce SKIP tick (idempotent second tick);
 #     mission strip fields on SKIP + FAIL page (and fire) when the
 #     generator fails; shadow receipt stays would_skip+action=fire.
+#     TASK-C7-52 blocked_on_po predicate (§23n): TITLE-marker only
+#     (case-sensitive BLOCKED-ON-PO; description mentions never fire) AND
+#     change-only vs the acked blocked_on_po_task_ids baseline — newly
+#     blocked fires once, acked steady-state does not re-fire, marker
+#     removed advances the baseline silently at ack, marker re-added
+#     fires again.
 #  24 notify policy (TASK-C7-53, CEO Cycle 10): CEREMONY_NOTIFY env
 #     (default findings) via scripts/lib/notify-policy.sh, stub
 #     termux-notification recording argv — micro skip tick ZERO calls;
@@ -1804,6 +1810,87 @@ assert r.get('verdict') == 'would_skip' and r.get('action') == 'skip', r
 PY
 check "c7-47-sweep-hook-in-receipt-despite-legacy-starved" $?
 
+echo "--- [23n] blocked_on_po title-marker + change-only (TASK-C7-52) ---"
+g_blocked_queue_n() { # count blocked_on_po finding rows in the durable queue
+  python3 - "$GPROJ/.agile_system/guard_findings.jsonl" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+rows = [json.loads(l) for l in open(p) if l.strip()] if os.path.exists(p) else []
+print(sum(1 for r in rows if r.get('kind') == 'finding' and r.get('class') == 'blocked_on_po'))
+PY
+}
+g_blocked_baseline() { # acked blocked_on_po_task_ids baseline as csv (state file)
+  python3 - "$GPROJ/.agile_system/micro_guard_state.json" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1]))
+v = st.get('blocked_on_po_task_ids')
+print(','.join(v) if isinstance(v, list) else 'ABSENT')
+PY
+}
+
+echo "--- [23n-a] description-mention-only task -> NO blocked_on_po finding; shadow would-skip ---"
+printf '{"tasks":[{"id":"TASK-BPD1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","title":"plain gated work","description":"notes say BLOCKED-ON-PO-SIGNOFF in prose only","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "blocked_on_po"; [ $? -ne 0 ]; check "c7-52-desc-mention-only-no-finding-tick1" $?
+g_reset_state; g_tick shadow >/dev/null 2>&1
+[ "$(g_receipt_field verdict)" = "would_skip" ]; check "c7-52-desc-mention-only-shadow-would-skip-verdict" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r.get('findings') == [], r.get('findings')
+PY
+check "c7-52-desc-mention-only-receipt-findings-empty" $?
+[ "$(g_blocked_queue_n)" = "0" ]; check "c7-52-desc-mention-only-no-queue-row" $?
+[ "$(g_blocked_baseline)" = "" ]; check "c7-52-desc-mention-only-baseline-empty-after-ack" $?
+
+echo "--- [23n-b/c] title-marker task: fires when not baselined, no re-fire once acked baseline contains it ---"
+printf '{"tasks":[{"id":"TASK-BP2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","title":"gated work (BLOCKED-ON-PO-SIGNOFF)","description":"plain description","created":"%s"}]}\n' "$NOW_ISO" > "$BF"
+g_setup "$BF"; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "blocked_on_po"; check "c7-52-title-marker-not-in-baseline-fires" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+hits = [f for f in (r.get('findings') or []) if f.get('class') == 'blocked_on_po']
+assert len(hits) == 1 and hits[0].get('entity_refs') == ['TASK-BP2'], hits
+PY
+check "c7-52-title-marker-receipt-refs-newly-blocked-only" $?
+[ "$(g_blocked_queue_n)" = "1" ]; check "c7-52-title-marker-queue-row-written" $?
+[ "$(g_blocked_baseline)" = "TASK-BP2" ]; check "c7-52-title-marker-baseline-after-ack" $?
+_n_before="$(g_blocked_queue_n)"
+g_reset_state; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "blocked_on_po"; [ $? -ne 0 ]; check "c7-52-baselined-title-marker-no-refire-logged" $?
+[ "$(g_receipt_field verdict)" = "would_skip" ]; check "c7-52-baselined-title-marker-would-skip-verdict" $?
+[ "$(g_blocked_queue_n)" = "$_n_before" ]; check "c7-52-baselined-title-marker-no-new-queue-row" $?
+[ "$(g_blocked_baseline)" = "TASK-BP2" ]; check "c7-52-baselined-title-marker-baseline-stable" $?
+
+echo "--- [23n-d] marker removed (silent, ack advances baseline) then re-added -> fires again ---"
+python3 - "$GPROJ/.agile_system/board.json" <<'PY'
+import json, sys
+p = sys.argv[1]; b = json.load(open(p))
+for x in b['tasks']:
+    if x['id'] == 'TASK-BP2': x['title'] = 'gated work'
+json.dump(b, open(p, 'w'))
+PY
+g_reset_state; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "blocked_on_po"; [ $? -ne 0 ]; check "c7-52-marker-removed-silent-no-finding" $?
+[ "$(g_blocked_baseline)" = "" ]; check "c7-52-marker-removed-baseline-advances-on-ack" $?
+python3 - "$GPROJ/.agile_system/board.json" <<'PY'
+import json, sys
+p = sys.argv[1]; b = json.load(open(p))
+for x in b['tasks']:
+    if x['id'] == 'TASK-BP2': x['title'] = 'gated work (BLOCKED-ON-PO-SIGNOFF)'
+json.dump(b, open(p, 'w'))
+PY
+g_reset_state; g_tick shadow >/dev/null 2>&1
+g_log | grep -q "blocked_on_po"; check "c7-52-marker-readded-fires-again" $?
+python3 - "$GPROJ/.agile_system/guard_receipt.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+hits = [f for f in (r.get('findings') or []) if f.get('class') == 'blocked_on_po']
+assert len(hits) == 1 and hits[0].get('entity_refs') == ['TASK-BP2'], hits
+PY
+check "c7-52-marker-readded-receipt-refs" $?
+[ "$(g_blocked_baseline)" = "TASK-BP2" ]; check "c7-52-marker-readded-baseline-after-ack" $?
 # --------------------------------------------------------------------- 24 --
 echo "--- [24] CEREMONY_NOTIFY policy (TASK-C7-53) ---"
 CEREMONY_SRC="$REPO_ROOT/scripts/ceremony.sh"
