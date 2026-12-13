@@ -99,6 +99,15 @@
 #     (e) executive_board_review alias + research/update rosters; missing
 #     board => intersection only; ceremony.sh start writes the derived
 #     participants into ceremony_state.json and end returns IDLE.
+#  22 invoke ledger (TASK-C7-46, schema v1): per-attempt JSONL rows at
+#     .agile_system/events/invoke-ledger.jsonl — (a) success rows exact field
+#     order/values (phases open/turn/closure, trigger, null cpu/tokens);
+#     (b) locked-retry attempts are separate rows under ONE invoke_id and a
+#     poison reply string never reaches the ledger (SEC-03); (c) Gate-4 halt
+#     row at attempt 5 despite CEREMONY_AGENT_RETRIES=8; (d) guard SKIP tick
+#     (C7-45 fixture) writes ZERO rows (delta + absolute preseeded-state case);
+#     (e) unwritable ledger path warns + increments the write-failure counter
+#     + ceremony still completes; (f) source greps for the ledger wiring.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -1270,6 +1279,208 @@ g_reset_state
 _before="$(g_calls)"; g_tick >/dev/null 2>&1; _after="$(g_calls)"
 [ "$_after" -gt "$_before" ]; check "guard-heartbeat-6h-fires" $?
 g_log | grep -q "heartbeat-6h-active"; check "guard-heartbeat-finding" $?
+
+# --------------------------------------------------------------------- 22 --
+echo "--- [22] invoke ledger schema v1 (TASK-C7-46) ---"
+grep -qF 'events/invoke-ledger.jsonl' "$RUN_SRC"; check "c7-46-ledger-default-path-in-source" $?
+grep -qF 'invoke_ledger_write' "$RUN_SRC"; check "c7-46-ledger-writer-in-source" $?
+grep -qF 'invoke_ledger_write_failures' "$RUN_SRC"; check "c7-46-write-failure-counter-in-source" $?
+grep -qF 'skipped_budget' "$RUN_SRC"; check "c7-46-skipped-budget-class-in-source" $?
+ledger_rows() { # ledger_rows <file> -> row count (0 when absent)
+  if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi
+}
+
+echo "--- [22a] success rows: exact schema-v1 fields ---"
+make_project
+LEDGER="$PROJ/.agile_system/events/invoke-ledger.jsonl"
+OUT="$(timeout 60 env -u OPENCODE_BIN PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-46-success-ceremony-exit-0" $?
+board_closed; check "c7-46-success-board-CLOSED" $?
+[ -f "$LEDGER" ]; check "c7-46-ledger-file-created" $?
+python3 - "$LEDGER" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+exp = ["schema","ts","invoke_id","ceremony_run_id","ceremony","phase","agent","attempt",
+       "trigger_reason","model_tier","wall_s","cpu_s","tokens","result","reply_present"]
+assert len(rows) == 3, rows
+for r in rows:
+    assert list(r.keys()) == exp, list(r.keys())
+    assert r["schema"] == 1 and r["ceremony"] == "micro_sync" and r["agent"] == "sm-agent", r
+    assert r["attempt"] == 1 and r["result"] == "reply" and r["reply_present"] is True, r
+    assert r["cpu_s"] is None and r["tokens"] is None, r
+    assert r["model_tier"] == "opencode/deepseek-v4.1-flash-free", r
+    assert r["trigger_reason"] == "guard_finding:first-tick-no-guard-state", r
+    assert isinstance(r["wall_s"], (int, float)) and r["wall_s"] >= 0, r
+    assert r["ceremony_run_id"].startswith("run-"), r
+    assert r["invoke_id"].startswith(r["ceremony_run_id"] + ":inv-"), r
+import datetime
+for r in rows:
+    datetime.datetime.strptime(r["ts"], "%Y-%m-%dT%H:%M:%SZ")
+assert [r["phase"] for r in rows] == ["open", "turn", "closure"], rows
+assert len({r["ceremony_run_id"] for r in rows}) == 1
+assert len({r["invoke_id"] for r in rows}) == 3
+PY
+check "c7-46-success-rows-exact-schema-phases-ids-nulls" $?
+
+echo "--- [22b] locked retries: separate attempt rows, one invoke_id; SEC-03 poison ---"
+make_project
+LSTUB_BIN="$TESTROOT/stubbin-ledger-locked"
+LCOUNTER="$TESTROOT/ledger-locked-count.txt"
+POISON="POISONXYZ-C7-46"
+mkdir -p "$LSTUB_BIN"; printf '0\n' > "$LCOUNTER"
+cat > "$LSTUB_BIN/opencode" <<'STUB_EOF'
+#!/bin/sh
+C="@COUNTER@"
+n=$(cat "$C" 2>/dev/null || echo 0)
+n=$((n + 1)); printf '%s\n' "$n" > "$C"
+if [ "$n" -le 2 ]; then
+  echo "database is locked" >&2
+  exit 1
+fi
+printf '%s\n' '{"part":{"text":"CLOSED POISONXYZ-C7-46"}}'
+exit 0
+STUB_EOF
+sed -i "s|@COUNTER@|$LCOUNTER|g" "$LSTUB_BIN/opencode"
+chmod +x "$LSTUB_BIN/opencode"
+OUT="$(timeout 120 env PATH="$LSTUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_RETRY_SLEEP=0 \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-46-retry-ceremony-exit-0" $?
+LEDGER="$PROJ/.agile_system/events/invoke-ledger.jsonl"
+python3 - "$LEDGER" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+assert len(rows) == 5, len(rows)
+first = rows[:3]
+assert len({r["invoke_id"] for r in first}) == 1, first
+assert [r["attempt"] for r in first] == [1, 2, 3], first
+assert [r["result"] for r in first] == ["error_locked", "error_locked", "reply"], first
+assert [r["reply_present"] for r in first] == [False, False, True], first
+assert all(r["result"] == "reply" and r["attempt"] == 1 for r in rows[3:]), rows
+PY
+check "c7-46-retry-attempt-rows-grouped-by-invoke" $?
+grep -q "$POISON" "$LEDGER" 2>/dev/null; [ $? -ne 0 ]
+check "c7-46-poison-reply-string-absent-from-ledger-SEC03" $?
+grep -q "$POISON" "$PROJ/docs/meetings/fixture_session.md"
+check "c7-46-poison-actually-flowed-through-reply-path" $?
+
+echo "--- [22c] Gate-4 halt row at attempt 5 (retries=8 does not extend) ---"
+make_project
+GSTUB_BIN="$TESTROOT/stubbin-ledger-gate4"
+mkdir -p "$GSTUB_BIN"
+cat > "$GSTUB_BIN/opencode" <<'STUB_EOF'
+#!/bin/sh
+echo "simulated provider failure for ledger gate4 stub" >&2
+exit 1
+STUB_EOF
+chmod +x "$GSTUB_BIN/opencode"
+OUT="$(timeout 120 env PATH="$GSTUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" CEREMONY_AGENT_RETRIES=8 CEREMONY_RETRY_SLEEP=0 \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-46-gate4-ceremony-exit-0" $?
+board_closed; check "c7-46-gate4-board-CLOSED" $?
+LEDGER="$PROJ/.agile_system/events/invoke-ledger.jsonl"
+python3 - "$LEDGER" <<'PY'
+import json, sys
+from collections import OrderedDict
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+groups = OrderedDict()
+for r in rows:
+    groups.setdefault(r["invoke_id"], []).append(r)
+assert groups, "no ledger rows"
+for inv, g in groups.items():
+    assert [r["attempt"] for r in g] == [1, 2, 3, 4, 5], (inv, g)
+    assert [r["result"] for r in g] == ["error_other"] * 4 + ["gate4_halt"], (inv, g)
+    assert all(r["reply_present"] is False for r in g), (inv, g)
+assert sum(1 for r in rows if r["result"] == "gate4_halt") == len(groups)
+PY
+check "c7-46-gate4-halt-rows-attempt5-per-invoke" $?
+
+echo "--- [22d] guard SKIP tick writes ZERO ledger rows (C7-45 fixture) ---"
+LPROJ="$TESTROOT/ledger-guard-project"
+l_reset_state() {
+  rm -f "$LPROJ/.agile_system/ceremony-run.lock"
+  cat > "$LPROJ/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":["dev-agent","sm-agent"],"log":"docs/meetings/fixture_session.md"}
+JSON
+  printf '# fixture session log\n' > "$LPROJ/docs/meetings/fixture_session.md"
+}
+l_tick() { # $1 = guard mode
+  timeout 120 env -u OPENCODE_BIN CEREMONY_GUARD_MODE="$1" PATH="$GHSTUB_BIN:$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+    HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+    "$BASH_BIN" "$RUN_SRC" "$LPROJ" micro_sync 2>&1 >/dev/null
+}
+rm -rf -- "$LPROJ"
+mkdir -p "$LPROJ/.agile_system/meetings" "$LPROJ/docs/meetings" "$LPROJ/docs/feedback/inbox"
+printf '{"tasks":[{"id":"TASK-LR1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-LR2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" \
+  > "$LPROJ/.agile_system/board.json"
+l_reset_state
+: > "$PATH_CAPTURE"
+l_tick shadow
+LLEDGER="$LPROJ/.agile_system/events/invoke-ledger.jsonl"
+N1="$(ledger_rows "$LLEDGER")"
+[ "$N1" -ge 1 ]; check "c7-46-guard-first-tick-rows-written (rows=$N1)" $?
+l_reset_state
+l_tick shadow
+N2="$(ledger_rows "$LLEDGER")"
+[ "$N2" -gt "$N1" ]; check "c7-46-guard-shadow-wouldskip-still-writes-rows (rows=$N2)" $?
+l_reset_state
+_before_calls="$(wc -l < "$PATH_CAPTURE" 2>/dev/null || echo 0)"
+l_tick enforce
+N3="$(ledger_rows "$LLEDGER")"
+[ "$N3" = "$N2" ]; check "c7-46-guard-enforce-SKIP-zero-new-rows (rows=$N3)" $?
+_after_calls="$(wc -l < "$PATH_CAPTURE" 2>/dev/null || echo 0)"
+[ "$_after_calls" = "$_before_calls" ]; check "c7-46-guard-enforce-SKIP-zero-stub-calls" $?
+grep -q "SKIP-CEREMONY" "$LPROJ/docs/meetings/fixture_session.md"
+check "c7-46-guard-enforce-SKIP-line-logged" $?
+
+echo "--- [22d-abs] preseeded guard state: first-ever tick is an enforce SKIP -> no ledger file/rows ---"
+LPROJ2="$TESTROOT/ledger-guard-preseeded"
+rm -rf -- "$LPROJ2"
+mkdir -p "$LPROJ2/.agile_system/meetings" "$LPROJ2/docs/meetings" "$LPROJ2/docs/feedback/inbox"
+printf '{"tasks":[{"id":"TASK-L1","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"devops-agent","created":"%s"},{"id":"TASK-L2","state":"SPRINT_BACKLOG_REFINEMENT","assignee":"sm-agent","created":"%s"}]}\n' "$NOW_ISO" "$NOW_ISO" \
+  > "$LPROJ2/.agile_system/board.json"
+_BOARD_H="$(python3 - <<'PY'
+import hashlib, json
+proj = [["TASK-L1", "SPRINT_BACKLOG_REFINEMENT", "devops-agent"],
+        ["TASK-L2", "SPRINT_BACKLOG_REFINEMENT", "sm-agent"]]
+print(hashlib.sha256(json.dumps(proj, separators=(",", ":")).encode()).hexdigest())
+PY
+)"
+_PR_H="$(printf '[]' | sha256sum | cut -d' ' -f1)"
+printf '{"board_hash":"%s","pr_hash":"%s","inbox_count":0,"last_check_at":"%s","last_full_micro_at":"%s","last_derive_at":"%s"}\n' \
+  "$_BOARD_H" "$_PR_H" "$NOW_ISO" "$NOW_ISO" "$NOW_ISO" > "$LPROJ2/.agile_system/micro_guard_state.json"
+cat > "$LPROJ2/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":["dev-agent","sm-agent"],"log":"docs/meetings/fixture_session.md"}
+JSON
+printf '# fixture session log\n' > "$LPROJ2/docs/meetings/fixture_session.md"
+: > "$PATH_CAPTURE"
+timeout 120 env -u OPENCODE_BIN CEREMONY_GUARD_MODE=enforce PATH="$GHSTUB_BIN:$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$LPROJ2" micro_sync >/dev/null 2>&1
+[ ! -s "$PATH_CAPTURE" ]; check "c7-46-preseeded-skip-zero-stub-calls" $?
+LLEDGER2="$LPROJ2/.agile_system/events/invoke-ledger.jsonl"
+[ "$(ledger_rows "$LLEDGER2")" = "0" ]; check "c7-46-preseeded-skip-zero-ledger-rows-absolute" $?
+grep -q "SKIP-CEREMONY" "$LPROJ2/docs/meetings/fixture_session.md"
+check "c7-46-preseeded-skip-line-logged" $?
+
+echo "--- [22e] unwritable ledger path: WARN + counter + ceremony completes ---"
+make_project
+BLOCKER="$TESTROOT/ledger-blocker-file"
+printf 'x\n' > "$BLOCKER"
+LEDGER_BAD="$BLOCKER/invoke-ledger.jsonl"
+OUT="$(timeout 60 env -u OPENCODE_BIN CEREMONY_INVOKE_LEDGER="$LEDGER_BAD" \
+  PATH="$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-46-write-failure-ceremony-exit-0" $?
+board_closed; check "c7-46-write-failure-board-CLOSED" $?
+printf '%s' "$OUT" | grep -q '\[invoke-ledger\] WARN'; check "c7-46-write-failure-WARN-in-output" $?
+COUNTER_FILE="$PROJ/.agile_system/invoke_ledger_write_failures"
+CF_VAL="$(cat "$COUNTER_FILE" 2>/dev/null || echo absent)"
+[ "$CF_VAL" = "3" ]; check "c7-46-write-failure-counter-incremented-per-row (counter=$CF_VAL)" $?
+[ ! -e "$LEDGER_BAD" ]; check "c7-46-write-failure-no-ledger-created" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

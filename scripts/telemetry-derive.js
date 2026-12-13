@@ -45,11 +45,26 @@
  *                               github_api_rate_limit (GitHub quota only)
  *                               which mirrors as null there; the labelled
  *                               block still carries the GitHub ratio.
+ *   current.invoke_ledger (extension, TASK-C7-46) = daily aggregates over
+ *                               .agile_system/events/invoke-ledger.jsonl
+ *                               (schema v1 per-invoke rows written by
+ *                               ceremony-run.sh): total_spawns/total_wall_s/
+ *                               reply_rate overall + per-day buckets
+ *                               by_ceremony / by_trigger_reason /
+ *                               by_ceremony_trigger_reason, cpu_s/tokens
+ *                               sums with coverage counts (null when no row
+ *                               carries a numeric value — never zero-filled),
+ *                               write_failures counter-file value (null when
+ *                               absent), and quota {source,status,
+ *                               utilization|null,observed_at} mirrored from
+ *                               the quota probe above (live-or-unavailable;
+ *                               a stale snapshot is never current).
  *   sprints[]                 = preserved verbatim (no sprint ledger source
  *                               exists; inventing entries would be fabrication)
  *   derivation_meta           = {source, derived_at, notes[],
  *                               groups{board,cycle_time,feedback,okr,
- *                               estimation,deployments,quota,untouched,sprints}}
+ *                               estimation,deployments,quota,invoke_ledger,
+ *                               untouched,sprints}}
  *                               provenance + detail per field group.
  * Unknown previous keys are preserved (deep clone start). Missing prev
  * telemetry -> schema defaults (0 / {} / []) then derivations apply.
@@ -198,6 +213,120 @@ function defaultGhDeploymentsRunner() {
     { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+function roundN(n, places) { const f = 10 ** places; return Math.round(n * f) / f; }
+function replyRate(replies, spawns) { return spawns > 0 ? roundN(replies / spawns, 4) : null; }
+
+/**
+ * TASK-C7-46 invoke-ledger aggregation (pure; exported for unit tests).
+ * Input rows are parsed invoke-ledger.jsonl schema-v1 objects (any others are
+ * counted, never aggregated). Null cpu_s/tokens propagate as missing coverage:
+ * sums stay null until >=1 row carries a numeric value. Deterministic: days
+ * and every breakdown map are built in sorted-key order (idempotency).
+ */
+function computeInvokeLedgerStats(rows) {
+  const newBucket = () => ({
+    spawns: 0, wall_s: 0, replies: 0,
+    rows_with_cpu_s: 0, cpu_s: 0, rows_with_tokens: 0, tokens: 0, results: {},
+  });
+  const finalize = (b) => ({
+    spawns: b.spawns,
+    wall_s: roundN(b.wall_s, 3),
+    replies: b.replies,
+    reply_rate: replyRate(b.replies, b.spawns),
+    cpu_s: b.rows_with_cpu_s ? roundN(b.cpu_s, 3) : null,
+    rows_with_cpu_s: b.rows_with_cpu_s,
+    tokens: b.rows_with_tokens ? b.tokens : null,
+    rows_with_tokens: b.rows_with_tokens,
+    by_result: sortedCountObject(new Map(Object.entries(b.results))),
+  });
+  const addTo = (b, result, wall, cpu, tok, reply) => {
+    b.spawns += 1; b.wall_s += wall; if (reply) b.replies += 1;
+    if (cpu !== null) { b.rows_with_cpu_s += 1; b.cpu_s += cpu; }
+    if (tok !== null) { b.rows_with_tokens += 1; b.tokens += tok; }
+    b.results[result] = (b.results[result] || 0) + 1;
+  };
+  let skippedSchema = 0, skippedInvalid = 0;
+  const total = newBucket();
+  const daysMap = new Map();
+  for (const row of rows || []) {
+    if (!row || typeof row !== 'object') { skippedInvalid += 1; continue; }
+    if (row.schema !== 1) { skippedSchema += 1; continue; }
+    const tsMs = typeof row.ts === 'string' ? Date.parse(row.ts) : NaN;
+    const wall = (typeof row.wall_s === 'number' && Number.isFinite(row.wall_s)) ? row.wall_s : null;
+    if (!Number.isFinite(tsMs) || wall === null
+      || typeof row.ceremony !== 'string' || !row.ceremony
+      || typeof row.agent !== 'string' || !row.agent
+      || typeof row.result !== 'string' || !row.result) { skippedInvalid += 1; continue; }
+    const day = new Date(tsMs).toISOString().slice(0, 10);
+    const trigger = (typeof row.trigger_reason === 'string' && row.trigger_reason) ? row.trigger_reason : 'unknown';
+    const cpu = (typeof row.cpu_s === 'number' && Number.isFinite(row.cpu_s)) ? row.cpu_s : null;
+    const tok = (typeof row.tokens === 'number' && Number.isFinite(row.tokens)) ? row.tokens : null;
+    const reply = row.reply_present === true;
+    if (!daysMap.has(day)) daysMap.set(day, { bucket: newBucket(), byCeremony: new Map(), byTrigger: new Map(), byComb: new Map() });
+    const d = daysMap.get(day);
+    addTo(total, row.result, wall, cpu, tok, reply);
+    addTo(d.bucket, row.result, wall, cpu, tok, reply);
+    for (const [map, key] of [[d.byCeremony, row.ceremony], [d.byTrigger, trigger], [d.byComb, row.ceremony + '|' + trigger]]) {
+      if (!map.has(key)) map.set(key, newBucket());
+      addTo(map.get(key), row.result, wall, cpu, tok, reply);
+    }
+  }
+  const days = {};
+  for (const day of [...daysMap.keys()].sort()) {
+    const d = daysMap.get(day);
+    const sub = (map) => {
+      const o = {};
+      for (const k of [...map.keys()].sort()) o[k] = finalize(map.get(k));
+      return o;
+    };
+    days[day] = {
+      ...finalize(d.bucket),
+      by_ceremony: sub(d.byCeremony),
+      by_trigger_reason: sub(d.byTrigger),
+      by_ceremony_trigger_reason: sub(d.byComb),
+    };
+  }
+  const dayKeys = Object.keys(days);
+  return {
+    total_spawns: total.spawns,
+    total_wall_s: roundN(total.wall_s, 3),
+    total_replies: total.replies,
+    reply_rate: replyRate(total.replies, total.spawns),
+    cpu_s: total.rows_with_cpu_s ? roundN(total.cpu_s, 3) : null,
+    rows_with_cpu_s: total.rows_with_cpu_s,
+    tokens: total.rows_with_tokens ? total.tokens : null,
+    rows_with_tokens: total.rows_with_tokens,
+    by_result: sortedCountObject(new Map(Object.entries(total.results))),
+    days,
+    latest_day: dayKeys.length ? dayKeys[dayKeys.length - 1] : null,
+    skipped_schema: skippedSchema,
+    skipped_invalid: skippedInvalid,
+  };
+}
+
+/** Read a JSONL invoke ledger: missing file -> present:false; corrupt lines counted. */
+function loadInvokeLedger(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (e) { return { rows: [], corrupt: 0, present: false, error: e.code === 'ENOENT' ? null : e.message }; }
+  const rows = [];
+  let corrupt = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    try { rows.push(JSON.parse(t)); } catch { corrupt += 1; }
+  }
+  return { rows, corrupt, present: true, error: null };
+}
+
+/** Single-integer write-failure counter file -> int, or null when absent/invalid. */
+function readLedgerWriteFailures(file) {
+  try {
+    const t = fs.readFileSync(file, 'utf8').trim();
+    return /^\d+$/.test(t) ? parseInt(t, 10) : null;
+  } catch { return null; }
+}
+
 function loadQuotaProbe(root, opts) {
   const sibling = path.join(__dirname, 'quota-source.js');
   try {
@@ -316,6 +445,35 @@ function deriveTelemetry(opts = {}) {
     quota_source: quotaBlock.source, probes: quotaBlock.probes || [],
   };
 
+  // --- invoke ledger group (TASK-C7-46; schema v1 per-invoke metrics) ---
+  // Read-only derivation over ceremony-run.sh's JSONL rows. Missing/corrupt
+  // input degrades to empty-file values + notes (never a crash, never
+  // fabricated numbers); quota adjacency mirrors quotaBlock.utilization
+  // only (null for stale_snapshot/unavailable — never stale-as-current).
+  const ledgerFile = opts.invokeLedgerPath || path.join(agile, 'events', 'invoke-ledger.jsonl');
+  const ledgerLoaded = loadInvokeLedger(ledgerFile);
+  const invStats = computeInvokeLedgerStats(ledgerLoaded.rows);
+  const writeFailures = readLedgerWriteFailures(
+    opts.invokeLedgerFailuresPath || path.join(agile, 'invoke_ledger_write_failures'));
+  const invNotes = [];
+  if (!ledgerLoaded.present) {
+    invNotes.push('invoke ledger absent; invoke metrics are empty-file values (reply_rate/cpu_s/tokens null, never zero-filled)');
+  } else {
+    if (ledgerLoaded.corrupt) invNotes.push(ledgerLoaded.corrupt + ' corrupt JSONL line(s) skipped');
+    if (invStats.skipped_schema) invNotes.push(invStats.skipped_schema + ' row(s) with schema!==1 skipped');
+    if (invStats.skipped_invalid) invNotes.push(invStats.skipped_invalid + ' invalid row(s) skipped (missing ts/ceremony/agent/result/wall_s)');
+  }
+  invNotes.push('quota thresholds unchanged (warn 0.80 / pause 0.95 per schedule.json policy; not redefined here)');
+  groups.invoke_ledger = {
+    source: 'events/invoke-ledger.jsonl (schema v1 per-invoke metrics; ceremony-run.sh writer)',
+    derived_at: nowIso, notes: invNotes,
+    file_present: ledgerLoaded.present, rows: ledgerLoaded.rows.length, corrupt_lines: ledgerLoaded.corrupt,
+    skipped_schema: invStats.skipped_schema, skipped_invalid: invStats.skipped_invalid,
+    total_spawns: invStats.total_spawns, total_wall_s: invStats.total_wall_s, reply_rate: invStats.reply_rate,
+    rows_with_cpu_s: invStats.rows_with_cpu_s, rows_with_tokens: invStats.rows_with_tokens,
+    write_failures: writeFailures,
+  };
+
   // --- untouched / no-source fields ---
   groups.untouched = {
     source: 'no live source on this device (pre-launch)', derived_at: nowIso,
@@ -344,6 +502,28 @@ function deriveTelemetry(opts = {}) {
   cur.estimation_samples = estSamples;
   cur.quota = quotaBlock;
   cur.quota_utilization = quotaBlock.source === 'github_api_rate_limit' ? null : quotaBlock.utilization;
+  cur.invoke_ledger = {
+    source: 'events/invoke-ledger.jsonl (schema v1)',
+    total_spawns: invStats.total_spawns,
+    total_wall_s: invStats.total_wall_s,
+    total_replies: invStats.total_replies,
+    reply_rate: invStats.reply_rate,
+    cpu_s: invStats.cpu_s,
+    rows_with_cpu_s: invStats.rows_with_cpu_s,
+    tokens: invStats.tokens,
+    rows_with_tokens: invStats.rows_with_tokens,
+    by_result: invStats.by_result,
+    days: invStats.days,
+    latest_day: invStats.latest_day,
+    write_failures: writeFailures,
+    quota: {
+      source: quotaBlock.source,
+      status: quotaBlock.utilization === null ? 'unavailable' : 'available',
+      utilization: quotaBlock.utilization,
+      observed_at: quotaBlock.observed_at,
+      note: 'live-or-unavailable only; a stale snapshot value is never presented as current utilization',
+    },
+  };
   out.current = cur;
 
   for (const g of Object.values(groups)) notes.push(...(g.notes || []));
@@ -362,7 +542,8 @@ function deriveTelemetry(opts = {}) {
   const summary = `[telemetry] derived closed=${boardStats.closed} velocity=${cur.velocity} bugs=${cur.bugs} ` +
     `cycle_time=${cur.cycle_time === null ? 'null' : cur.cycle_time} feedback_received=${cur.feedback_received} ` +
     `okr=${okrProgress ? okrProgress.complete_krs + '/' + okrProgress.total_krs : 'kept'} ` +
-    `estimation_samples=${estSamples} deployments=${deployments} quota=${quotaBlock.source}:${quotaBlock.utilization === null ? 'null' : quotaBlock.utilization}`;
+    `estimation_samples=${estSamples} deployments=${deployments} quota=${quotaBlock.source}:${quotaBlock.utilization === null ? 'null' : quotaBlock.utilization} ` +
+    `invoke_spawns=${invStats.total_spawns} invoke_wall_s=${invStats.total_wall_s} invoke_reply_rate=${invStats.reply_rate === null ? 'null' : invStats.reply_rate}`;
   return { telemetry: out, summary, plan, derived_at: nowIso };
 }
 
@@ -411,4 +592,4 @@ if (require.main === module) {
   main(process.argv).then((c) => process.exit(c)).catch((e) => { console.error('[telemetry] FATAL: ' + e.message); process.exit(2); });
 }
 
-module.exports = { deriveTelemetry, computeBoardStats, computeCycleStats, computeOkrProgress, loadEvents, _ledgerLib: ledgerLib, START_STATES };
+module.exports = { deriveTelemetry, computeBoardStats, computeCycleStats, computeOkrProgress, loadEvents, computeInvokeLedgerStats, loadInvokeLedger, readLedgerWriteFailures, _ledgerLib: ledgerLib, START_STATES };
