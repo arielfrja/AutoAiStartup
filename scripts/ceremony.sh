@@ -4,6 +4,12 @@
 # its staleness limit is auto-closed with an ANOMALY RECOVERY notification, so a crashed
 # tick can NEVER deadlock the scheduler again (root cause of the 19:23 micro_sync stall).
 # Usage: ceremony.sh <project_root> start|end|status [ceremony_name]
+# Notifications (TASK-C7-53): governed by CEREMONY_NOTIFY (default findings)
+# via scripts/lib/notify-policy.sh — see that file's header policy table.
+# findings: start silent; end notifies once (micro only on guard-receipt
+# verdict=fire or a GATE4_HALTED/BUDGET_EXHAUSTED/ENGINE ERROR log marker;
+# sprint/exec always); anomaly auto-close always. full: start+end always.
+# off: silent except missing-binary ABORTED (ceremony-run.sh).
 set -u
 
 PROJECT="${1:?usage: ceremony.sh <project_root> start|end|status [name]}"
@@ -45,6 +51,58 @@ else
 fi
 [ -n "$PARTICIPANTS" ] || PARTICIPANTS="[]"
 
+# TASK-C7-53: CEREMONY_NOTIFY policy (scripts/lib/notify-policy.sh).
+# Resolution mirrors the participants lib above: sibling lib copy first,
+# else the project copy. Missing lib => inline fallback definitions that
+# mirror the lib (mode resolution + decide + receipt/marker helpers), so a
+# standalone ceremony.sh copy still enforces findings-by-default and never
+# reverts to notify-on-every-start/end.
+NOTIFY_LIB=""
+_np_src="${BASH_SOURCE[0]:-$0}"
+case "$_np_src" in */*) _np_dir="${_np_src%/*}" ;; *) _np_dir="." ;; esac
+for _np_try in "$(cd -- "$_np_dir" 2>/dev/null && pwd)/lib/notify-policy.sh" "$PROJECT/scripts/lib/notify-policy.sh"; do
+  if [ -f "$_np_try" ]; then NOTIFY_LIB="$_np_try"; break; fi
+done
+if [ -n "$NOTIFY_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$NOTIFY_LIB"
+else
+  echo "ceremony.sh: WARN notify-policy.sh not found — inline CEREMONY_NOTIFY fallback (TASK-C7-53)" >&2
+  CEREMONY_NOTIFY_EFFECTIVE="findings"
+  _cn_raw="${CEREMONY_NOTIFY:-findings}"; _cn_lower="${_cn_raw,,}"
+  case "$_cn_lower" in
+    findings|full|off) CEREMONY_NOTIFY_EFFECTIVE="$_cn_lower" ;;
+    *) echo "[ceremony-notify] WARN invalid CEREMONY_NOTIFY='${_cn_raw}' — defaulting to findings (TASK-C7-53)" >&2 ;;
+  esac
+  unset _cn_raw _cn_lower
+  ceremony_notify_decide() {
+    local _e="${1:-}" _n="${2:-}" _v="${3:-}" _m="${4:-}"
+    case "${CEREMONY_NOTIFY_EFFECTIVE:-findings}" in
+      off) [ "$_e" = "aborted" ] && return 0; return 1 ;;
+      full) case "$_e" in start|end|anomaly|critical|aborted) return 0 ;; *) return 1 ;; esac ;;
+      *) case "$_e" in
+          start) return 1 ;;
+          anomaly|critical|aborted) return 0 ;;
+          end) [ -n "$_m" ] && return 0; [ "$_n" = "micro_sync" ] && [ "${_v,,}" = "fire" ] && return 0; [ "$_n" = "micro_sync" ] && return 1; return 0 ;;
+          *) return 1 ;;
+        esac ;;
+    esac
+  }
+  ceremony_notify_receipt_verdict() {
+    local _f="${1:-}/.agile_system/guard_receipt.json" _v=""
+    [ -f "$_f" ] || { printf '%s' ""; return 0; }
+    _v="$(sed -n 's/.*"verdict"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_f" 2>/dev/null | head -n 1)"
+    printf '%s' "$_v"
+  }
+  ceremony_notify_log_marker() {
+    local _f="${1:-}" _m=""
+    [ -n "$_f" ] && [ -f "$_f" ] || { printf '%s' ""; return 0; }
+    _m="$(grep -o -E 'GATE4_HALTED|BUDGET_EXHAUSTED|ENGINE ERROR' "$_f" 2>/dev/null | head -n 1)"
+    printf '%s' "$_m"
+  }
+fi
+unset _np_src _np_dir _np_try
+
 case "$ACTION" in
   status)
     if [ -f "$STATE" ]; then cat "$STATE"; else echo '{"status":"IDLE"}'; fi
@@ -73,8 +131,11 @@ PYAGE
         cat > "$STATE" <<EOF
 {"status":"IDLE","last_ceremony":"${NAME}_STALE_AUTO_RECOVERED","ended_at":"$NOW"}
 EOF
-        termux-notification --title "ANOMALY RECOVERY: stale $NAME session auto-closed" \
-          --content "Stale since $OLD_STARTED — watchdog reset to IDLE; new session starting." 2>/dev/null || true
+        # TASK-C7-53: anomaly notifies in findings/full, silent in off.
+        if ceremony_notify_decide anomaly "$NAME" "" ""; then
+          termux-notification --title "ANOMALY RECOVERY: stale $NAME session auto-closed" \
+            --content "Stale since $OLD_STARTED — watchdog reset to IDLE; new session starting." 2>/dev/null || true
+        fi
         echo "stale $NAME session (since $OLD_STARTED) auto-recovered by watchdog"
       else
         echo "ceremony already in session: $(cat "$STATE")"
@@ -101,19 +162,47 @@ EOF
 ## Conversation
 - Shared space. Leader (Delivery Orchestrator sm-agent / ceo-agent) opens with a structured state summary (goal, board state, blockers, quota); participants append structured updates when addressed. No facilitation chat/greetings.
 EOF
-    termux-notification --title "MEETING STARTED: $NAME" \
-      --content "Participants pause their current tasks now. Log: $LOG" \
-      --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/meetings" 2>/dev/null || true
+    # TASK-C7-53: start notifies only in full mode (silent in findings/off).
+    if ceremony_notify_decide start "$NAME" "" ""; then
+      termux-notification --title "MEETING STARTED: $NAME" \
+        --content "Participants pause their current tasks now. Log: $LOG" \
+        --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/meetings" 2>/dev/null || true
+    fi
     echo "ceremony $NAME started -> $LOG"
     ;;
   end)
     NOW="$(date +%Y-%m-%d_%H%M)"
+    # TASK-C7-53: capture the session log path + guard verdict + critical
+    # markers BEFORE overwriting STATE (the old end clobbered both the log
+    # pointer and any chance to scan it). Receipt is source of truth for
+    # micro_sync; the log-marker scan is the fallback critical signal.
+    _old_log=""
+    if [ -f "$STATE" ]; then
+      _old_log="$(sed -n 's/.*"log"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE" 2>/dev/null | head -n 1)"
+    fi
+    _verdict="$(ceremony_notify_receipt_verdict "$PROJECT")"
+    _marker=""
+    if [ -n "$_old_log" ]; then
+      _marker="$(ceremony_notify_log_marker "$PROJECT/$_old_log")"
+    fi
     cat > "$STATE" <<EOF
 {"status":"IDLE","last_ceremony":"$NAME","ended_at":"$NOW"}
 EOF
-    termux-notification --title "MEETING ENDED: $NAME" \
-      --content "Participants resume their paused tasks." \
-      --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/overview" 2>/dev/null || true
+    # TASK-C7-53: ONE end-of-ceremony summary per policy (see lib table);
+    # a log marker folds into this single call, never a second one.
+    if ceremony_notify_decide end "$NAME" "$_verdict" "$_marker"; then
+      _end_title="MEETING ENDED: $NAME"
+      _end_content="Participants resume their paused tasks."
+      if [ -n "$_marker" ]; then
+        _end_title="MEETING ENDED: $NAME ($_marker in log)"
+        _end_content="Participants resume their paused tasks. Critical marker $_marker in session log: $PROJECT/${_old_log:-docs/meetings/}"
+      elif [ "$NAME" = "micro_sync" ] && [ "${_verdict,,}" = "fire" ]; then
+        _end_content="Participants resume their paused tasks. Guard findings fired this micro_sync (verdict=fire). Log: $PROJECT/${_old_log:-docs/meetings/}"
+      fi
+      termux-notification --title "$_end_title" \
+        --content "$_end_content" \
+        --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/overview" 2>/dev/null || true
+    fi
     echo "ceremony $NAME ended"
     ;;
   *)

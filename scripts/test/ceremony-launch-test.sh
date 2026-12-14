@@ -120,6 +120,16 @@
 #     estimated task on an enforce SKIP tick (idempotent second tick);
 #     mission strip fields on SKIP + FAIL page (and fire) when the
 #     generator fails; shadow receipt stays would_skip+action=fire.
+#  24 notify policy (TASK-C7-53, CEO Cycle 10): CEREMONY_NOTIFY env
+#     (default findings) via scripts/lib/notify-policy.sh, stub
+#     termux-notification recording argv — micro skip tick ZERO calls;
+#     micro FIRE exactly 1 end-summary (0 at start); sprint/exec end 1;
+#     GATE4_HALTED/BUDGET_EXHAUSTED log marker forces the single end call;
+#     ANOMALY stale auto-close notifies (findings) / silent (off);
+#     full = start+end 2/ceremony; off = 0 except missing-binary ABORTED
+#     (ceremony-run integration, exit 2 + exactly 1 call); invalid value
+#     -> findings + WARN once/process; absent receipt micro = silent;
+#     direct decide-matrix + receipt/marker helper unit checks.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -1778,6 +1788,219 @@ assert 'record_close_sweep' in (r.get('hooks_ran') or []), r.get('hooks_ran')
 assert r.get('verdict') == 'would_skip' and r.get('action') == 'skip', r
 PY
 check "c7-47-sweep-hook-in-receipt-despite-legacy-starved" $?
+
+# --------------------------------------------------------------------- 24 --
+echo "--- [24] CEREMONY_NOTIFY policy (TASK-C7-53) ---"
+CEREMONY_SRC="$REPO_ROOT/scripts/ceremony.sh"
+NOTIFY_LIB_PATH="$REPO_ROOT/scripts/lib/notify-policy.sh"
+"$BASH_BIN" -n "$CEREMONY_SRC"; check "c7-53-ceremony-bash-n" $?
+"$BASH_BIN" -n "$RUN_SRC"; check "c7-53-ceremony-run-bash-n" $?
+"$BASH_BIN" -n "$NOTIFY_LIB_PATH"; check "c7-53-notify-policy-bash-n" $?
+[ "$(grep -c 'ceremony_notify_decide aborted' "$RUN_SRC")" = "2" ]
+check "c7-53-both-aborted-sites-policy-gated" $?
+NOTIFYBIN="$TESTROOT/notifybin"
+NOTIFYCAP="$TESTROOT/notify-capture.txt"
+mkdir -p "$NOTIFYBIN"
+# Stub uses builtin echo (not printf): Termux /bin/sh has no builtin printf,
+# so under the stripped PATH of §24i printf would be external-and-missing.
+cat > "$NOTIFYBIN/termux-notification" <<'STUB_EOF'
+#!/bin/sh
+echo "$*" >> "@CAP@"
+exit 0
+STUB_EOF
+sed -i "s|@CAP@|$NOTIFYCAP|g" "$NOTIFYBIN/termux-notification"
+chmod +x "$NOTIFYBIN/termux-notification"
+notify_calls() { wc -l < "$NOTIFYCAP" 2>/dev/null | tr -d ' '; }
+notify_reset() { : > "$NOTIFYCAP"; }
+notify_project() { # IDLE fixture; $PROJ reused as in earlier sections
+  rm -rf -- "$PROJ"
+  mkdir -p "$PROJ/.agile_system" "$PROJ/docs/meetings"
+  printf '%s\n' '{"tasks":[]}' > "$PROJ/.agile_system/board.json"
+  printf '%s\n' '{"status":"IDLE"}' > "$PROJ/.agile_system/ceremony_state.json"
+}
+notify_receipt() { # $1=verdict -> guard_receipt.json fixture
+  printf '{"verdict":"%s","mode":"shadow","findings":[]}\n' "$1" \
+    > "$PROJ/.agile_system/guard_receipt.json"
+}
+session_log_path() { # absolute path of the log named in ceremony_state
+  local _rel
+  _rel="$(sed -n 's/.*"log"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PROJ/.agile_system/ceremony_state.json" 2>/dev/null | head -n 1)"
+  [ -n "$_rel" ] && printf '%s/%s' "$PROJ" "$_rel"
+}
+run_ceremony_sh() { # $1=mode|UNSET $2..=action name ; sets CS_OUT/CS_RC
+  local _m="$1"; shift
+  if [ "$_m" = "UNSET" ]; then
+    CS_OUT="$(env -u CEREMONY_NOTIFY PATH="$NOTIFYBIN:$CHILD_SYSTEM_PATH" \
+      "$BASH_BIN" "$CEREMONY_SRC" "$PROJ" "$@" 2>&1)"; CS_RC=$?
+  else
+    CS_OUT="$(CEREMONY_NOTIFY="$_m" PATH="$NOTIFYBIN:$CHILD_SYSTEM_PATH" \
+      "$BASH_BIN" "$CEREMONY_SRC" "$PROJ" "$@" 2>&1)"; CS_RC=$?
+  fi
+}
+
+echo "--- [24a] findings micro skip tick (would_skip + skip verdicts) -> ZERO calls ---"
+for _v in would_skip skip; do
+  notify_project; notify_receipt "$_v"; notify_reset
+  run_ceremony_sh UNSET start micro_sync
+  [ "$CS_RC" = "0" ]; check "c7-53-24a-$_v-start-exit-0" $?
+  [ "$(notify_calls)" = "0" ]; check "c7-53-24a-$_v-start-silent" $?
+  run_ceremony_sh UNSET end micro_sync
+  [ "$CS_RC" = "0" ]; check "c7-53-24a-$_v-end-exit-0" $?
+  [ "$(notify_calls)" = "0" ]; check "c7-53-24a-$_v-end-silent-default-findings" $?
+  grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+  check "c7-53-24a-$_v-end-state-IDLE" $?
+done
+echo "--- [24a2] findings micro absent receipt -> silent (receipt is source of truth) ---"
+notify_project; rm -f "$PROJ/.agile_system/guard_receipt.json"; notify_reset
+run_ceremony_sh findings start micro_sync >/dev/null
+run_ceremony_sh findings end micro_sync >/dev/null
+[ "$(notify_calls)" = "0" ]; check "c7-53-24a2-absent-receipt-micro-silent" $?
+
+echo "--- [24b] findings micro FIRE -> exactly 1 end-summary, 0 at start ---"
+for _v in fire FIRE; do
+  notify_project; notify_receipt "$_v"; notify_reset
+  run_ceremony_sh findings start micro_sync >/dev/null
+  [ "$(notify_calls)" = "0" ]; check "c7-53-24b-$_v-start-silent" $?
+  run_ceremony_sh findings end micro_sync >/dev/null
+  [ "$(notify_calls)" = "1" ]; check "c7-53-24b-$_v-end-exactly-one" $?
+  grep -q 'MEETING ENDED: micro_sync' "$NOTIFYCAP"
+  check "c7-53-24b-$_v-end-title" $?
+  grep -q 'MEETING STARTED' "$NOTIFYCAP"; [ $? -ne 0 ]
+  check "c7-53-24b-$_v-no-start-title" $?
+done
+
+echo "--- [24c] findings sprint_cycle + exec_review -> start silent, end exactly 1 ---"
+for _n in sprint_cycle exec_review; do
+  notify_project; notify_receipt fire; notify_reset
+  run_ceremony_sh findings start "$_n" >/dev/null
+  [ "$(notify_calls)" = "0" ]; check "c7-53-24c-$_n-start-silent" $?
+  run_ceremony_sh findings end "$_n" >/dev/null
+  [ "$(notify_calls)" = "1" ]; check "c7-53-24c-$_n-end-exactly-one" $?
+  grep -q "MEETING ENDED: $_n" "$NOTIFYCAP"
+  check "c7-53-24c-$_n-end-title" $?
+done
+
+echo "--- [24d] log markers force the single end call (micro skip path + sprint) ---"
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh findings start micro_sync >/dev/null
+SLOG="$(session_log_path)"; [ -n "$SLOG" ] && [ -f "$SLOG" ]
+check "c7-53-24d-session-log-found" $?
+printf '\n### [GATE4_HALTED] dev-agent task=TASK-X failures=5\n' >> "$SLOG"
+run_ceremony_sh findings end micro_sync >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-53-24d-gate4-marker-end-exactly-one" $?
+grep -q 'GATE4_HALTED' "$NOTIFYCAP"; check "c7-53-24d-gate4-marker-named-in-call" $?
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh findings start sprint_cycle >/dev/null
+SLOG="$(session_log_path)"
+printf '\n[ceremony-run] BUDGET_EXHAUSTED: dev-agent attempt=1\n' >> "$SLOG"
+run_ceremony_sh findings end sprint_cycle >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-53-24d-budget-marker-end-exactly-one" $?
+grep -q 'BUDGET_EXHAUSTED' "$NOTIFYCAP"; check "c7-53-24d-budget-marker-named-in-call" $?
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh findings start exec_review >/dev/null
+SLOG="$(session_log_path)"
+printf '\n### [ENGINE ERROR] (auto)\n' >> "$SLOG"
+run_ceremony_sh findings end exec_review >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-53-24d-engine-error-marker-end-exactly-one" $?
+grep -q 'ENGINE ERROR' "$NOTIFYCAP"; check "c7-53-24d-engine-error-named-in-call" $?
+
+echo "--- [24e] full mode -> start+end (2 calls per ceremony, current behavior) ---"
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh full start micro_sync >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-53-24e-full-start-one" $?
+grep -q 'MEETING STARTED: micro_sync' "$NOTIFYCAP"; check "c7-53-24e-full-start-title" $?
+run_ceremony_sh full end micro_sync >/dev/null
+[ "$(notify_calls)" = "2" ]; check "c7-53-24e-full-end-total-two" $?
+grep -q 'MEETING ENDED: micro_sync' "$NOTIFYCAP"; check "c7-53-24e-full-end-title" $?
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh full start sprint_cycle >/dev/null
+run_ceremony_sh full end sprint_cycle >/dev/null
+[ "$(notify_calls)" = "2" ]; check "c7-53-24e-full-sprint-two-calls" $?
+
+echo "--- [24f] off mode -> ZERO start/end even with FIRE verdict + marker ---"
+notify_project; notify_receipt fire; notify_reset
+run_ceremony_sh off start micro_sync >/dev/null
+SLOG="$(session_log_path)"
+printf '\n### [GATE4_HALTED] dev-agent\n' >> "$SLOG"
+run_ceremony_sh off end micro_sync >/dev/null
+[ "$(notify_calls)" = "0" ]; check "c7-53-24f-off-micro-zero-despite-fire-and-marker" $?
+notify_project; notify_receipt fire; notify_reset
+run_ceremony_sh off start sprint_cycle >/dev/null
+run_ceremony_sh off end sprint_cycle >/dev/null
+[ "$(notify_calls)" = "0" ]; check "c7-53-24f-off-sprint-zero" $?
+
+echo "--- [24g] ANOMALY stale auto-close: findings notifies (1), off silent (0) ---"
+notify_project; notify_reset
+cat > "$PROJ/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":[],"log":"docs/meetings/stale_session.md"}
+JSON
+run_ceremony_sh findings start micro_sync >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-53-24g-anomaly-findings-one-call" $?
+grep -q 'ANOMALY RECOVERY' "$NOTIFYCAP"; check "c7-53-24g-anomaly-title" $?
+notify_project; notify_reset
+cat > "$PROJ/.agile_system/ceremony_state.json" <<'JSON'
+{"status":"IN_SESSION","name":"micro_sync","started_at":"2026-01-01_0000","participants":[],"log":"docs/meetings/stale_session.md"}
+JSON
+run_ceremony_sh off start micro_sync >/dev/null
+[ "$(notify_calls)" = "0" ]; check "c7-53-24g-anomaly-off-zero-calls" $?
+
+echo "--- [24h] invalid CEREMONY_NOTIFY -> findings default + WARN once per process ---"
+notify_project; notify_receipt fire; notify_reset
+run_ceremony_sh bogus start micro_sync
+[ "$(notify_calls)" = "0" ]; check "c7-53-24h-invalid-start-silent-findings" $?
+[ "$(printf '%s' "$CS_OUT" | grep -c 'WARN invalid CEREMONY_NOTIFY' || true)" = "1" ]
+check "c7-53-24h-invalid-warn-once-at-start" $?
+run_ceremony_sh bogus end micro_sync
+[ "$(notify_calls)" = "1" ]; check "c7-53-24h-invalid-end-acts-findings-fire" $?
+[ "$(printf '%s' "$CS_OUT" | grep -c 'WARN invalid CEREMONY_NOTIFY' || true)" = "1" ]
+check "c7-53-24h-invalid-warn-once-at-end" $?
+
+echo "--- [24i] ABORTED binary-missing (ceremony-run): off + default both notify exactly 1, exit 2 ---"
+for _m in off UNSET; do
+  make_project; notify_reset
+  if [ "$_m" = "off" ]; then
+    OUT="$(env -i PATH="$NOTIFYBIN:$EMPTYBIN" HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+      CEREMONY_NOTIFY=off "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+  else
+    OUT="$(env -i PATH="$NOTIFYBIN:$EMPTYBIN" HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+      "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+  fi
+  [ "$RC" = "2" ]; check "c7-53-24i-aborted-$_m-exit-2" $?
+  [ "$(notify_calls)" = "1" ]; check "c7-53-24i-aborted-$_m-exactly-one-call" $?
+  grep -q 'CEREMONY ABORTED: opencode binary missing' "$NOTIFYCAP"
+  check "c7-53-24i-aborted-$_m-title" $?
+done
+
+echo "--- [24j] notify-policy lib direct: decide matrix + helpers ---"
+decide_rc() { # $1=mode $2..=decide args ; -> 0 notify / 1 silent
+  ( CEREMONY_NOTIFY="$1"; shift; . "$NOTIFY_LIB_PATH"; ceremony_notify_decide "$@" )
+}
+decide_rc findings end micro_sync fire "";        check "c7-53-lib-findings-micro-fire-notify" $?
+decide_rc findings end micro_sync would_skip "";  [ $? -ne 0 ]; check "c7-53-lib-findings-micro-skip-silent" $?
+decide_rc findings end micro_sync skip GATE4_HALTED; check "c7-53-lib-findings-micro-skip-marker-notify" $?
+decide_rc findings start sprint_cycle "" "";     [ $? -ne 0 ]; check "c7-53-lib-findings-start-silent" $?
+decide_rc findings end exec_review "" "";        check "c7-53-lib-findings-exec-end-notify" $?
+decide_rc findings anomaly micro_sync "" "";     check "c7-53-lib-findings-anomaly-notify" $?
+decide_rc findings critical micro_sync "" BUDGET_EXHAUSTED; check "c7-53-lib-findings-critical-notify" $?
+decide_rc full start micro_sync "" "";           check "c7-53-lib-full-start-notify" $?
+decide_rc full end micro_sync would_skip "";     check "c7-53-lib-full-end-skip-notify" $?
+decide_rc off end sprint_cycle "" "";            [ $? -ne 0 ]; check "c7-53-lib-off-end-silent" $?
+decide_rc off anomaly micro_sync "" "";          [ $? -ne 0 ]; check "c7-53-lib-off-anomaly-silent" $?
+decide_rc off critical micro_sync "" GATE4_HALTED; [ $? -ne 0 ]; check "c7-53-lib-off-critical-silent" $?
+decide_rc off aborted micro_sync "" "";          check "c7-53-lib-off-aborted-notify-exception" $?
+decide_rc FINDINGS end micro_sync FIRE "";       check "c7-53-lib-case-insensitive-mode-and-verdict" $?
+_eff="$(CEREMONY_NOTIFY=bogus; . "$NOTIFY_LIB_PATH" 2>/dev/null; printf '%s' "$CEREMONY_NOTIFY_EFFECTIVE")"
+[ "$_eff" = "findings" ]; check "c7-53-lib-invalid-resolves-findings" $?
+notify_project; notify_receipt fire
+( . "$NOTIFY_LIB_PATH"; [ "$(ceremony_notify_receipt_verdict "$PROJ")" = "fire" ] )
+check "c7-53-lib-receipt-verdict-helper" $?
+( . "$NOTIFY_LIB_PATH"; [ -z "$(ceremony_notify_receipt_verdict "$TESTROOT/no-such-proj")" ] )
+check "c7-53-lib-receipt-absent-empty" $?
+printf 'x\nBUDGET_EXHAUSTED here\nGATE4_HALTED later\n' > "$TESTROOT/marker-fixture.log"
+( . "$NOTIFY_LIB_PATH"; [ "$(ceremony_notify_log_marker "$TESTROOT/marker-fixture.log")" = "BUDGET_EXHAUSTED" ] )
+check "c7-53-lib-marker-helper-first-in-file" $?
+( . "$NOTIFY_LIB_PATH"; [ -z "$(ceremony_notify_log_marker "$TESTROOT/no-such.log")" ] )
+check "c7-53-lib-marker-absent-empty" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
