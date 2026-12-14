@@ -21,6 +21,12 @@
 # Env: CEREMONY_GUARD_PULL_TIMEOUT_S=<n> -> guard-v2 sync-pull fetch bound
 # (TASK-C7-47, default 120). CEREMONY_GUARD_MODE=<shadow|enforce> (default
 # shadow; enforce only after SM's 72h shadow flip criteria are met).
+# Env: CEREMONY_NOTIFY=<findings|full|off> -> notification policy
+# (TASK-C7-53, default findings; see scripts/lib/notify-policy.sh header
+# for the full policy table). In this script it gates ONLY the
+# missing-binary CEREMONY ABORTED notices, which notify in every mode
+# (including off) by design; GATE4/BUDGET/ENGINE markers surface via the
+# single ceremony.sh end notification, not from here.
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 # TASK-C7-34 (audit R-2, docs/strategy/p1-p2-completeness-audit-2026-12-12.md):
@@ -37,6 +43,47 @@ PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 PROJECT="$(cd "$PROJECT" 2>/dev/null && pwd)" || { echo "project not found: $1" >&2; exit 1; }
 NAME="${2:?}"
 STATE="$PROJECT/.agile_system/ceremony_state.json"
+# ---- CEREMONY_NOTIFY policy (TASK-C7-53) ------------------------------
+# Sourced HERE (before the flock + binary resolution below) so the
+# missing-binary ABORTED notice can consult the policy. Resolution mirrors
+# ceremony.sh: sibling lib copy first, else the project copy, else an
+# inline fallback mirroring the lib's mode resolution + decide — the
+# findings default lives in code, so a policy-unaware wrapper env can
+# never re-enable notify-on-every-ceremony. The lib uses bash builtins
+# only at source time, so this is safe on a stripped scheduler PATH.
+NOTIFY_LIB=""
+_cn_src="${BASH_SOURCE[0]:-$0}"
+case "$_cn_src" in */*) _cn_dir="${_cn_src%/*}" ;; *) _cn_dir="." ;; esac
+for _cn_try in "$(cd -- "$_cn_dir" 2>/dev/null && pwd)/lib/notify-policy.sh" "$PROJECT/scripts/lib/notify-policy.sh"; do
+  if [ -f "$_cn_try" ]; then NOTIFY_LIB="$_cn_try"; break; fi
+done
+if [ -n "$NOTIFY_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$NOTIFY_LIB"
+else
+  echo "[ceremony-run] WARN notify-policy.sh not found — inline CEREMONY_NOTIFY fallback (TASK-C7-53)" >&2
+  CEREMONY_NOTIFY_EFFECTIVE="findings"
+  _cn_raw="${CEREMONY_NOTIFY:-findings}"; _cn_lower="${_cn_raw,,}"
+  case "$_cn_lower" in
+    findings|full|off) CEREMONY_NOTIFY_EFFECTIVE="$_cn_lower" ;;
+    *) echo "[ceremony-notify] WARN invalid CEREMONY_NOTIFY='${_cn_raw}' — defaulting to findings (TASK-C7-53)" >&2 ;;
+  esac
+  unset _cn_raw _cn_lower
+  ceremony_notify_decide() {
+    local _e="${1:-}" _n="${2:-}" _v="${3:-}" _m="${4:-}"
+    case "${CEREMONY_NOTIFY_EFFECTIVE:-findings}" in
+      off) [ "$_e" = "aborted" ] && return 0; return 1 ;;
+      full) case "$_e" in start|end|anomaly|critical|aborted) return 0 ;; *) return 1 ;; esac ;;
+      *) case "$_e" in
+          start) return 1 ;;
+          anomaly|critical|aborted) return 0 ;;
+          end) [ -n "$_m" ] && return 0; [ "$_n" = "micro_sync" ] && [ "${_v,,}" = "fire" ] && return 0; [ "$_n" = "micro_sync" ] && return 1; return 0 ;;
+          *) return 1 ;;
+        esac ;;
+    esac
+  }
+fi
+unset _cn_src _cn_dir _cn_try
 # ---- scheduler-proof env normalization (TASK-C7-16) ------------------
 # Termux job-scheduler env is stripped (PATH=/usr/bin, no HOME/PREFIX in
 # some launches): opencode/python3/node discovery must not depend on it.
@@ -118,7 +165,8 @@ if [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
       echo "$_oc_msg"
     } >&2
     echo "[ceremony-run] FATAL: opencode binary not found — aborting ceremony (searched: ${OPENCODE_SEARCHED:-<none>})" >&2
-    if command -v termux-notification >/dev/null 2>&1; then
+    # TASK-C7-53: ABORTED notifies in every mode (incl. off) per policy.
+    if ceremony_notify_decide aborted "$NAME" "" "" && command -v termux-notification >/dev/null 2>&1; then
       termux-notification --title "CEREMONY ABORTED: opencode binary missing" \
         --content "Searched: ${OPENCODE_SEARCHED:-<none>} — set OPENCODE_BIN" 2>/dev/null || true
     fi
@@ -327,7 +375,10 @@ if [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
         echo ""
         echo "**Agent launch core binary missing at $BIN_REAL. Ceremony ABORTED — this session has NO agent replies. Repair run: node postinstall.mjs in $PKG_DIR.**"
       } >> "${LOG:-$PROJECT/docs/meetings/undefined_ceremony.md}" 2>/dev/null || true
-      termux-notification --title "CEREMONY ABORTED: opencode binary missing" --content "$BIN_REAL missing — fix with: node $PKG_DIR/postinstall.mjs" 2>/dev/null || true
+      # TASK-C7-53: ABORTED notifies in every mode (incl. off) per policy.
+      if ceremony_notify_decide aborted "$CEREM" "" ""; then
+        termux-notification --title "CEREMONY ABORTED: opencode binary missing" --content "$BIN_REAL missing — fix with: node $PKG_DIR/postinstall.mjs" 2>/dev/null || true
+      fi
       echo "[ceremony-run] FATAL: binary missing — aborting ceremony"
       exit 2
     fi
