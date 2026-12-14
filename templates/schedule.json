@@ -4,6 +4,7 @@
   "cadence": {
     "micro_sync": {
       "every_hours": 1,
+      "phase_minute": 7,
       "agents": [
         "dev-agent",
         "qa-agent",
@@ -16,6 +17,7 @@
     "sprint_cycle": {
       "every_hours_min": 6,
       "every_hours_max": 12,
+      "phase_minute": 37,
       "agents": [
         "po-agent",
         "ux-agent",
@@ -31,6 +33,7 @@
     },
     "executive_board_review": {
       "every_hours": 24,
+      "phase_minute": 52,
       "agents": [
         "ceo-agent",
         "cmo-agent",
@@ -56,10 +59,11 @@
     },
     "update_check": {
       "every_hours": 24,
+      "phase_minute": 22,
       "agents": [
         "sm-agent"
       ],
-      "description": "Daily update cycle: propagate updated agents/skills/commands/scripts/templates from the installed CLI config into this project (check-updates.sh --apply). Runs via Termux job 3004.",
+      "description": "Daily update cycle: propagate updated agents/skills/commands/scripts/templates from the installed CLI config into this project (check-updates.sh --apply). Runs via Termux job 3004, hand-registered at phase :22 (distinct from micro :07 / sprint :37 / exec :52; see scripts/schedule-ceremonies.sh header for the manual distinct-phase command). phase_minute on each cadence is the target minute-of-hour its job registers at (TASK-C7-48).",
       "output": [
         ".agile_system/agents/",
         ".agile_system/skills/",

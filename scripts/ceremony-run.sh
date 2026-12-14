@@ -18,6 +18,10 @@
 # ledger block above invoke_agent). CEREMONY_INVOKE_LEDGER_FAILURES=<path> ->
 # write-failure counter file (default $PROJECT/.agile_system/invoke_ledger_write_failures).
 # CEREMONY_TRIGGER_REASON=<reason> -> validated trigger_reason override for rows.
+# Env: CEREMONY_FLOCK_SKIP_LOG=<path> -> flock-skip append-only log (TASK-C7-48,
+# default $PROJECT/.agile_system/ceremony_flock_skips.log; one
+# `SKIP <ceremony> holder=<pid|unknown> at <ts>` line per skipped firing,
+# counter = wc -l).
 # Env: CEREMONY_GUARD_PULL_TIMEOUT_S=<n> -> guard-v2 sync-pull fetch bound
 # (TASK-C7-47, default 120). CEREMONY_GUARD_MODE=<shadow|enforce> (default
 # shadow; enforce only after SM's 72h shadow flip criteria are met).
@@ -107,14 +111,43 @@ fi
 # Overlapping firings (registration bursts / >1h runs) raced on board/state
 # writes and the opencode DB. Hold an flock for the whole run; a second
 # instance skips cleanly (exit 0). FD 9 is released on process exit.
+# TASK-C7-48: a losing firing is no longer silent — it appends ONE line to
+# $CEREMONY_FLOCK_SKIP_LOG (default
+# $PROJECT/.agile_system/ceremony_flock_skips.log):
+#   SKIP <ceremony> holder=<pid|unknown> at <ts-utc-iso>
+# and still exits 0 (a skipped overlapping firing is correct behaviour, not a
+# failure). The counter for weekly evals is simply `wc -l` of that
+# append-only log — no separate counter file to drift out of sync. NO
+# notification (the CEREMONY_NOTIFY findings policy governs user-visible
+# alerts; at a residual collision minute a skip is expected). Holder pid is
+# read best-effort from ceremony-run.pid next to the lock, written by the
+# winner right after it takes FD 9; a missing/stale/dead pid reads "unknown".
 LOCK_FILE="$PROJECT/.agile_system/ceremony-run.lock"
+FLOCK_SKIP_LOG="${CEREMONY_FLOCK_SKIP_LOG:-$PROJECT/.agile_system/ceremony_flock_skips.log}"
 mkdir -p "${LOCK_FILE%/*}" 2>/dev/null || true
 exec 9>"$LOCK_FILE"
 if [ -e /proc/self/fd/9 ] && command -v flock >/dev/null 2>&1; then
   if ! flock -n 9 2>/dev/null; then
-    echo "[ceremony-run] another ceremony instance holds $LOCK_FILE — skipping this firing (single-instance guard)" >&2
+    _skip_holder="unknown"
+    _skip_pid_file="$PROJECT/.agile_system/ceremony-run.pid"
+    if [ -f "$_skip_pid_file" ]; then
+      _skip_pid="$(cat "$_skip_pid_file" 2>/dev/null || true)"
+      case "$_skip_pid" in
+        ''|*[!0-9]*) ;;
+        *) [ -e "/proc/$_skip_pid" ] && _skip_holder="$_skip_pid" ;;
+      esac
+    fi
+    _skip_name="${NAME//[^A-Za-z0-9_-]/}"
+    [ -n "$_skip_name" ] || _skip_name="unknown"
+    _skip_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '1970-01-01T00:00:00Z')"
+    _skip_line="SKIP ${_skip_name} holder=${_skip_holder} at ${_skip_ts}"
+    mkdir -p "$(dirname -- "$FLOCK_SKIP_LOG")" 2>/dev/null || true
+    printf '%s\n' "$_skip_line" >> "$FLOCK_SKIP_LOG" 2>/dev/null \
+      || echo "[ceremony-run] WARN flock-skip log append failed: $FLOCK_SKIP_LOG" >&2
+    echo "[ceremony-run] another ceremony instance holds $LOCK_FILE — skipping this firing (single-instance guard, TASK-C7-48 flock-skip logged: ${_skip_line})" >&2
     exit 0
   fi
+  printf '%s\n' "$$" > "$PROJECT/.agile_system/ceremony-run.pid" 2>/dev/null || true
 fi
 # ---- opencode binary resolution (TASK-C7-15) ---------------------
 # Chain: $OPENCODE_BIN override -> `command -v opencode` ->
