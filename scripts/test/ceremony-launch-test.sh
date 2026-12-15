@@ -151,6 +151,21 @@
 #         at <ts>` to .agile_system/ceremony_flock_skips.log (counter = wc -l,
 #         increments per skip, holder=unknown without a live pid file),
 #         exits 0, fires NO notification and NO agent invocation.
+#  26 timeout-bound notifications (TASK-C7-54, CEO Cycle 10 wedge): every
+#     ceremony-lifecycle termux-notification executes via notify_send in
+#     scripts/lib/notify-policy.sh (+ inline fallback copies), bounded at
+#     CEREMONY_NOTIFY_TIMEOUT_S (default 10) — (a) hanging stub (sleep 30)
+#     with tmo=2: ceremony.sh start AND end complete <8s each, warn line,
+#     state IN_SESSION->IDLE correct; (b) binary absent (symlink farm PATH
+#     with essentials, no termux-notification): warn-only, completes, state
+#     correct; (c) policy regression with the fast §24 stub: findings
+#     micro-fire end==1 / micro-skip==0 / sprint end==1 counts unchanged;
+#     (d) tiers as units: timeout(1) tier rc=124 warn, no-timeout(1)
+#     bounded-poll fallback (hang bounded <8s; fast stub recorded before
+#     return — race-free, the §24i stripped-PATH shape), invalid timeout
+#     value sanitizes to default; (e) inline fallback copy exercised via a
+#     standalone ceremony.sh (no lib sibling/project copy) under the hang
+#     stub. Source greps: all five lifecycle sites route via notify_send.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -2275,6 +2290,193 @@ kill $S25HOLDER 2>/dev/null; wait $S25HOLDER 2>/dev/null
 grep -q '^SKIP exec_review holder=unknown at ' "$S25SKIPLOG"
 check "c7-48-flock-skip-holder-unknown-without-pid-file" $?
 [ ! -s "$S25NOTIFY" ]; check "c7-48-flock-skips-never-notify" $?
+
+# --------------------------------------------------------------------- 26 --
+echo "--- [26] timeout-bound notifications (TASK-C7-54) ---"
+"$BASH_BIN" -n "$NOTIFY_LIB_PATH"; check "c7-54-notify-policy-bash-n" $?
+"$BASH_BIN" -n "$CEREMONY_SRC"; check "c7-54-ceremony-bash-n" $?
+"$BASH_BIN" -n "$RUN_SRC"; check "c7-54-ceremony-run-bash-n" $?
+grep -q '^notify_send()' "$NOTIFY_LIB_PATH"; check "c7-54-helper-defined-in-lib" $?
+grep -q 'CEREMONY_NOTIFY_TIMEOUT_S:-10' "$NOTIFY_LIB_PATH"
+check "c7-54-helper-default-bound-10-in-lib" $?
+grep -q 'command -v timeout' "$NOTIFY_LIB_PATH"; check "c7-54-helper-checks-timeout1" $?
+grep -q 'notify_send --title "ANOMALY RECOVERY' "$CEREMONY_SRC"
+check "c7-54-anomaly-site-via-helper" $?
+grep -q 'notify_send --title "MEETING STARTED' "$CEREMONY_SRC"
+check "c7-54-start-site-via-helper" $?
+grep -q 'notify_send --title "$_end_title"' "$CEREMONY_SRC"
+check "c7-54-end-site-via-helper" $?
+[ "$(grep -c 'notify_send --title' "$RUN_SRC")" = "2" ]
+check "c7-54-both-aborted-sites-via-helper" $?
+grep -Eq '^[[:space:]]*termux-notification[[:space:]]+--' "$CEREMONY_SRC" "$RUN_SRC" >/dev/null 2>&1; [ $? -ne 0 ]
+check "c7-54-no-direct-title-executions-in-ceremony-scripts" $?
+
+echo "--- [26a/b] hanging stub (sleep 30), CEREMONY_NOTIFY_TIMEOUT_S=2: start+end bounded ---"
+S26BIN="$TESTROOT/s26bin"; S26CAP="$TESTROOT/s26-notify.txt"
+S26TBIN="$TESTROOT/s26tbin"; mkdir -p "$S26BIN" "$S26TBIN"
+cat > "$S26BIN/termux-notification" <<'STUB_EOF'
+#!/bin/sh
+echo "$*" >> "@CAP@"
+exec sleep 30
+STUB_EOF
+sed -i "s|@CAP@|$S26CAP|g" "$S26BIN/termux-notification"
+chmod +x "$S26BIN/termux-notification"
+: > "$S26CAP"
+_s26_sleep_src="$(command -v sleep 2>/dev/null || true)"
+[ -n "$_s26_sleep_src" ] && ln -s "$_s26_sleep_src" "$S26BIN/sleep"
+_tmo_src="$(command -v timeout 2>/dev/null || true)"
+[ -n "$_tmo_src" ]; check "c7-54-harness-timeout1-available" $?
+[ -n "$_tmo_src" ] && ln -s "$_tmo_src" "$S26TBIN/timeout"
+notify_project; notify_receipt would_skip; : > "$S26CAP"
+T0=$SECONDS
+CS_OUT="$(timeout 20 env PATH="$S26BIN:$S26TBIN:$CHILD_SYSTEM_PATH" \
+  CEREMONY_NOTIFY=full CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" "$CEREMONY_SRC" "$PROJ" start sprint_cycle 2>&1)"; CS_RC=$?
+ELAPSED=$((SECONDS - T0))
+echo "case26a hang-start elapsed=${ELAPSED}s rc=$CS_RC"
+[ "$CS_RC" = "0" ]; check "c7-54-hang-start-exit-0" $?
+[ "$ELAPSED" -lt 8 ]; check "c7-54-hang-start-completes-fast (elapsed=${ELAPSED}s <8, stub sleeps 30, tmo=2)" $?
+printf '%s' "$CS_OUT" | grep -q 'WARN termux-notification.*timed out'
+check "c7-54-hang-start-warn-line-present" $?
+grep -q '"status":"IN_SESSION"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-54-hang-start-state-IN_SESSION" $?
+grep -q 'MEETING STARTED: sprint_cycle' "$S26CAP"; check "c7-54-hang-start-stub-invoked" $?
+: > "$S26CAP"
+T0=$SECONDS
+CS_OUT="$(timeout 20 env PATH="$S26BIN:$S26TBIN:$CHILD_SYSTEM_PATH" \
+  CEREMONY_NOTIFY=full CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" "$CEREMONY_SRC" "$PROJ" end sprint_cycle 2>&1)"; CS_RC=$?
+ELAPSED=$((SECONDS - T0))
+echo "case26b hang-end elapsed=${ELAPSED}s rc=$CS_RC"
+[ "$CS_RC" = "0" ]; check "c7-54-hang-end-exit-0" $?
+[ "$ELAPSED" -lt 8 ]; check "c7-54-hang-end-completes-fast (elapsed=${ELAPSED}s <8, stub sleeps 30, tmo=2)" $?
+printf '%s' "$CS_OUT" | grep -q 'WARN termux-notification.*timed out'
+check "c7-54-hang-end-warn-line-present" $?
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-54-hang-end-state-IDLE" $?
+grep -q 'MEETING ENDED: sprint_cycle' "$S26CAP"; check "c7-54-hang-end-stub-invoked" $?
+
+echo "--- [26c] binary absent (symlink farm, no termux-notification): warn-only, completes ---"
+S26ABSENTBIN="$TESTROOT/s26absentbin"; mkdir -p "$S26ABSENTBIN"
+for _cmd in date dirname grep sed head mkdir cat python3 timeout; do
+  _src="$("$BASH_BIN" -c 'PATH="$1"; command -v "$2"' _ "$CHILD_SYSTEM_PATH" "$_cmd" 2>/dev/null || true)"
+  [ -n "$_src" ] && ln -s "$_src" "$S26ABSENTBIN/$_cmd"
+done
+[ ! -e "$S26ABSENTBIN/termux-notification" ]
+check "c7-54-absent-fixture-has-no-termux-notification" $?
+[ -e "$S26ABSENTBIN/python3" ] && [ -e "$S26ABSENTBIN/date" ] && [ -e "$S26ABSENTBIN/timeout" ]
+check "c7-54-absent-fixture-essentials-present" $?
+notify_project; notify_receipt fire
+T0=$SECONDS
+CS_OUT="$(timeout 20 env PATH="$S26ABSENTBIN" CEREMONY_NOTIFY=full CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" "$CEREMONY_SRC" "$PROJ" start sprint_cycle 2>&1)"; CS_RC=$?
+ELAPSED=$((SECONDS - T0))
+[ "$CS_RC" = "0" ]; check "c7-54-absent-start-exit-0" $?
+[ "$ELAPSED" -lt 8 ]; check "c7-54-absent-start-fast (elapsed=${ELAPSED}s)" $?
+printf '%s' "$CS_OUT" | grep -q 'WARN termux-notification not found'
+check "c7-54-absent-start-warn-only-line" $?
+grep -q '"status":"IN_SESSION"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-54-absent-start-state-IN_SESSION" $?
+CS_OUT="$(timeout 20 env PATH="$S26ABSENTBIN" CEREMONY_NOTIFY=full CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" "$CEREMONY_SRC" "$PROJ" end sprint_cycle 2>&1)"; CS_RC=$?
+[ "$CS_RC" = "0" ]; check "c7-54-absent-end-exit-0" $?
+printf '%s' "$CS_OUT" | grep -q 'WARN termux-notification not found'
+check "c7-54-absent-end-warn-only-line" $?
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-54-absent-end-state-IDLE" $?
+
+echo "--- [26d] policy regression (fast §24 stub): findings counts unchanged ---"
+notify_project; notify_receipt fire; notify_reset
+run_ceremony_sh findings start micro_sync >/dev/null
+[ "$(notify_calls)" = "0" ]; check "c7-54-policy-micro-fire-start-silent" $?
+run_ceremony_sh findings end micro_sync >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-54-policy-micro-fire-end-exactly-one" $?
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh findings start micro_sync >/dev/null
+run_ceremony_sh findings end micro_sync >/dev/null
+[ "$(notify_calls)" = "0" ]; check "c7-54-policy-micro-skip-zero" $?
+notify_project; notify_receipt would_skip; notify_reset
+run_ceremony_sh findings start sprint_cycle >/dev/null
+run_ceremony_sh findings end sprint_cycle >/dev/null
+[ "$(notify_calls)" = "1" ]; check "c7-54-policy-sprint-end-exactly-one" $?
+
+echo "--- [26e] helper tiers as units: timeout(1) tier, bounded-poll fallback, invalid bound ---"
+if [ -e "$S26TBIN/timeout" ]; then
+  : > "$S26CAP"
+  T0=$SECONDS
+  FB_OUT="$(env PATH="$S26BIN:$S26TBIN" CEREMONY_NOTIFY_TIMEOUT_S=2 \
+    "$BASH_BIN" -c '. "$1"; notify_send --title "TIER1 HANG" --content x' _ "$NOTIFY_LIB_PATH" 2>&1)"; FB_RC=$?
+  ELAPSED=$((SECONDS - T0))
+  [ "$FB_RC" = "0" ]; check "c7-54-tier1-unit-rc0" $?
+  [ "$ELAPSED" -lt 8 ]; check "c7-54-tier1-unit-fast (elapsed=${ELAPSED}s <8)" $?
+  printf '%s' "$FB_OUT" | grep -q 'timed out or failed rc=124'
+  check "c7-54-tier1-unit-warn-rc124" $?
+  grep -q 'TIER1 HANG' "$S26CAP"; check "c7-54-tier1-unit-stub-invoked" $?
+else
+  check "c7-54-tier1-unit-skipped-no-harness-timeout" 0
+fi
+S26FBIN="$TESTROOT/s26fbin"; S26FCAP="$TESTROOT/s26fb-notify.txt"
+mkdir -p "$S26FBIN"
+cat > "$S26FBIN/termux-notification" <<'STUB_EOF'
+#!/bin/sh
+echo "$*" >> "@CAP@"
+exec sleep 30
+STUB_EOF
+sed -i "s|@CAP@|$S26FCAP|g" "$S26FBIN/termux-notification"
+chmod +x "$S26FBIN/termux-notification"
+: > "$S26FCAP"
+[ -n "$_s26_sleep_src" ] && ln -s "$_s26_sleep_src" "$S26FBIN/sleep"
+[ ! -e "$S26FBIN/timeout" ]; check "c7-54-fallback-fixture-has-no-timeout-binary" $?
+T0=$SECONDS
+FB_OUT="$(env PATH="$S26FBIN" CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" -c '. "$1"; notify_send --title "FB HANG" --content x' _ "$NOTIFY_LIB_PATH" 2>&1)"; FB_RC=$?
+ELAPSED=$((SECONDS - T0))
+echo "case26e fallback-hang elapsed=${ELAPSED}s rc=$FB_RC"
+[ "$FB_RC" = "0" ]; check "c7-54-fallback-hang-rc0" $?
+[ "$ELAPSED" -lt 8 ]; check "c7-54-fallback-hang-bounded (elapsed=${ELAPSED}s <8, stub sleeps 30, tmo=2)" $?
+printf '%s' "$FB_OUT" | grep -q 'bounded-poll fallback'
+check "c7-54-fallback-hang-warn-line" $?
+grep -q 'FB HANG' "$S26FCAP"; check "c7-54-fallback-hang-stub-invoked" $?
+notify_reset
+T0=$SECONDS
+FB_OUT="$(env PATH="$NOTIFYBIN" CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" -c '. "$1"; notify_send --title "FB FAST" --content x' _ "$NOTIFY_LIB_PATH" 2>&1)"; FB_RC=$?
+ELAPSED=$((SECONDS - T0))
+[ "$FB_RC" = "0" ]; check "c7-54-fallback-fast-rc0" $?
+[ "$ELAPSED" -lt 8 ]; check "c7-54-fallback-fast-quick (elapsed=${ELAPSED}s <8)" $?
+[ "$(notify_calls)" = "1" ]; check "c7-54-fallback-fast-recorded-before-return" $?
+grep -q 'FB FAST' "$NOTIFYCAP"; check "c7-54-fallback-fast-title-recorded" $?
+notify_reset
+FB_OUT="$(env PATH="$NOTIFYBIN:$S26TBIN" CEREMONY_NOTIFY_TIMEOUT_S=abc \
+  "$BASH_BIN" -c '. "$1"; notify_send --title "TMO INVALID" --content x' _ "$NOTIFY_LIB_PATH" 2>&1)"; FB_RC=$?
+[ "$FB_RC" = "0" ]; check "c7-54-invalid-timeout-rc0" $?
+[ "$(notify_calls)" = "1" ]; check "c7-54-invalid-timeout-sanitized-fast-stub-recorded" $?
+
+echo "--- [26g] inline fallback copy: standalone ceremony.sh (no lib) under hang stub ---"
+S26SA="$TESTROOT/standalone"; mkdir -p "$S26SA"
+cp "$CEREMONY_SRC" "$S26SA/ceremony.sh"
+notify_project; notify_receipt would_skip; : > "$S26CAP"
+T0=$SECONDS
+CS_OUT="$(timeout 20 env PATH="$S26BIN:$S26TBIN:$CHILD_SYSTEM_PATH" \
+  CEREMONY_NOTIFY=full CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" "$S26SA/ceremony.sh" "$PROJ" start sprint_cycle 2>&1)"; CS_RC=$?
+ELAPSED=$((SECONDS - T0))
+echo "case26g inline-hang-start elapsed=${ELAPSED}s rc=$CS_RC"
+[ "$CS_RC" = "0" ]; check "c7-54-inline-hang-start-exit-0" $?
+[ "$ELAPSED" -lt 8 ]; check "c7-54-inline-hang-start-fast (elapsed=${ELAPSED}s <8)" $?
+printf '%s' "$CS_OUT" | grep -q 'inline CEREMONY_NOTIFY fallback'
+check "c7-54-inline-fallback-active" $?
+printf '%s' "$CS_OUT" | grep -q 'WARN termux-notification.*timed out'
+check "c7-54-inline-hang-start-warn-line" $?
+grep -q '"status":"IN_SESSION"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-54-inline-hang-start-state-IN_SESSION" $?
+CS_OUT="$(timeout 20 env PATH="$S26BIN:$S26TBIN:$CHILD_SYSTEM_PATH" \
+  CEREMONY_NOTIFY=full CEREMONY_NOTIFY_TIMEOUT_S=2 \
+  "$BASH_BIN" "$S26SA/ceremony.sh" "$PROJ" end sprint_cycle 2>&1)"; CS_RC=$?
+ELAPSED=$((SECONDS - T0))
+[ "$CS_RC" = "0" ]; check "c7-54-inline-hang-end-exit-0" $?
+grep -q '"status":"IDLE"' "$PROJ/.agile_system/ceremony_state.json"
+check "c7-54-inline-hang-end-state-IDLE" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]

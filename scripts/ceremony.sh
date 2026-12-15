@@ -10,6 +10,10 @@
 # verdict=fire or a GATE4_HALTED/BUDGET_EXHAUSTED/ENGINE ERROR log marker;
 # sprint/exec always); anomaly auto-close always. full: start+end always.
 # off: silent except missing-binary ABORTED (ceremony-run.sh).
+# Execution (TASK-C7-54): every notification goes through notify_send
+# (scripts/lib/notify-policy.sh, inline fallback below), bounded at
+# CEREMONY_NOTIFY_TIMEOUT_S (default 10s) — a wedged termux-notification
+# handshake can never wedge the start/end wrapper again.
 set -u
 
 PROJECT="${1:?usage: ceremony.sh <project_root> start|end|status [name]}"
@@ -100,6 +104,81 @@ else
     _m="$(grep -o -E 'GATE4_HALTED|BUDGET_EXHAUSTED|ENGINE ERROR' "$_f" 2>/dev/null | head -n 1)"
     printf '%s' "$_m"
   }
+  # Inline fallback copy of notify_send (scripts/lib/notify-policy.sh,
+  # TASK-C7-54) — keep in sync with the lib body.
+  notify_send() {
+    local _tmo="${CEREMONY_NOTIFY_TIMEOUT_S:-10}" _rc=0
+    case "$_tmo" in
+      ''|*[!0-9]*|???????*) _tmo=10 ;;
+    esac
+    case "$_tmo" in
+      *[!0]*) ;;
+      *) _tmo=10 ;;
+    esac
+    if ! command -v termux-notification >/dev/null 2>&1; then
+      echo "[ceremony-notify] WARN termux-notification not found — skipping notification (ceremony continues, TASK-C7-54)" >&2
+      return 0
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+      timeout "$_tmo" termux-notification "$@" >/dev/null 2>&1
+      _rc=$?
+      if [ "$_rc" != "0" ]; then
+        echo "[ceremony-notify] WARN termux-notification timed out or failed rc=${_rc} after ${_tmo}s — notification skipped, ceremony continues (TASK-C7-54)" >&2
+      fi
+      return 0
+    fi
+    echo "[ceremony-notify] WARN timeout(1) unavailable — bounded-poll fallback (${_tmo}s) for termux-notification (TASK-C7-54)" >&2
+    termux-notification "$@" >/dev/null 2>&1 &
+    local _bg=$!
+    coproc _ns_poll { while read -r _l; do :; done; } 2>/dev/null || _ns_poll_PID=""
+    case "${_ns_poll_PID:-}" in ''|*[!0-9]*) _ns_poll_PID="" ;; esac
+    case "${_ns_poll[0]:-}" in ''|*[!0-9]*) _ns_poll_PID="" ;; esac
+    if [ -z "${_ns_poll_PID:-}" ]; then
+      disown "$_bg" 2>/dev/null || true
+      return 0
+    fi
+    local _fd="" _steps=0 _max_steps=$((_tmo * 4)) _done="" _timed_out="" _line="" _rest="" _st=""
+    exec {_fd}<&${_ns_poll[0]}
+    while [ "$_steps" -lt "$_max_steps" ]; do
+      if [ ! -d "/proc/$_bg" ]; then _done=1; break; fi
+      _line=""
+      read -r _line 2>/dev/null < "/proc/$_bg/stat" || _line=""
+      if [ -n "$_line" ]; then
+        _rest="${_line##*) }"
+        _st="${_rest%% *}"
+        [ "$_st" = "Z" ] && { _done=1; break; }
+      fi
+      read -t 0.25 -u "$_fd" _line 2>/dev/null || true
+      _steps=$((_steps + 1))
+    done
+    if [ "${_done:-}" != "1" ]; then
+      _timed_out=1
+      kill "$_bg" 2>/dev/null || true
+      _steps=0
+      while [ "$_steps" -lt 4 ]; do
+        [ ! -d "/proc/$_bg" ] && { _done=1; break; }
+        _line=""
+        read -r _line 2>/dev/null < "/proc/$_bg/stat" || _line=""
+        if [ -n "$_line" ]; then
+          _rest="${_line##*) }"
+          _st="${_rest%% *}"
+          [ "$_st" = "Z" ] && { _done=1; break; }
+        fi
+        read -t 0.25 -u "$_fd" _line 2>/dev/null || true
+        _steps=$((_steps + 1))
+      done
+      [ "${_done:-}" = "1" ] || kill -9 "$_bg" 2>/dev/null || true
+      echo "[ceremony-notify] WARN termux-notification timed out after ${_tmo}s (bounded-poll fallback) — notification skipped, ceremony continues (TASK-C7-54)" >&2
+    fi
+    wait "$_bg" 2>/dev/null; _rc=$?
+    if [ -z "${_timed_out:-}" ] && [ "$_rc" != "0" ]; then
+      echo "[ceremony-notify] WARN termux-notification failed rc=${_rc} (bounded-poll fallback) — notification skipped, ceremony continues (TASK-C7-54)" >&2
+    fi
+    exec {_fd}<&-
+    kill "$_ns_poll_PID" 2>/dev/null || true
+    wait "$_ns_poll_PID" 2>/dev/null || true
+    return 0
+  }
 fi
 unset _np_src _np_dir _np_try
 
@@ -132,9 +211,10 @@ PYAGE
 {"status":"IDLE","last_ceremony":"${NAME}_STALE_AUTO_RECOVERED","ended_at":"$NOW"}
 EOF
         # TASK-C7-53: anomaly notifies in findings/full, silent in off.
+        # TASK-C7-54: executed via bounded notify_send (never wedges start).
         if ceremony_notify_decide anomaly "$NAME" "" ""; then
-          termux-notification --title "ANOMALY RECOVERY: stale $NAME session auto-closed" \
-            --content "Stale since $OLD_STARTED — watchdog reset to IDLE; new session starting." 2>/dev/null || true
+          notify_send --title "ANOMALY RECOVERY: stale $NAME session auto-closed" \
+            --content "Stale since $OLD_STARTED — watchdog reset to IDLE; new session starting."
         fi
         echo "stale $NAME session (since $OLD_STARTED) auto-recovered by watchdog"
       else
@@ -163,10 +243,11 @@ EOF
 - Shared space. Leader (Delivery Orchestrator sm-agent / ceo-agent) opens with a structured state summary (goal, board state, blockers, quota); participants append structured updates when addressed. No facilitation chat/greetings.
 EOF
     # TASK-C7-53: start notifies only in full mode (silent in findings/off).
+    # TASK-C7-54: executed via bounded notify_send (never wedges start).
     if ceremony_notify_decide start "$NAME" "" ""; then
-      termux-notification --title "MEETING STARTED: $NAME" \
+      notify_send --title "MEETING STARTED: $NAME" \
         --content "Participants pause their current tasks now. Log: $LOG" \
-        --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/meetings" 2>/dev/null || true
+        --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/meetings"
     fi
     echo "ceremony $NAME started -> $LOG"
     ;;
@@ -199,9 +280,11 @@ EOF
       elif [ "$NAME" = "micro_sync" ] && [ "${_verdict,,}" = "fire" ]; then
         _end_content="Participants resume their paused tasks. Guard findings fired this micro_sync (verdict=fire). Log: $PROJECT/${_old_log:-docs/meetings/}"
       fi
-      termux-notification --title "$_end_title" \
+      # TASK-C7-54: bounded notify_send — a wedged handshake can no longer
+      # wedge the end wrapper after the ceremony has already closed.
+      notify_send --title "$_end_title" \
         --content "$_end_content" \
-        --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/overview" 2>/dev/null || true
+        --action "termux-open-url ${CONTROL_TOWER_URL:-http://127.0.0.1:8080/dashboard}#/overview"
     fi
     echo "ceremony $NAME ended"
     ;;
