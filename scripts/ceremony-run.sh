@@ -31,6 +31,9 @@
 # missing-binary CEREMONY ABORTED notices, which notify in every mode
 # (including off) by design; GATE4/BUDGET/ENGINE markers surface via the
 # single ceremony.sh end notification, not from here.
+# Env: CEREMONY_NOTIFY_TIMEOUT_S=<n> -> per-notification execution bound
+# (TASK-C7-54, default 10s; both ABORTED notices execute via the bounded
+# notify_send helper, so a wedged handshake can never stall an abort).
 set -u
 PROJECT="${1:?usage: ceremony-run.sh <project_root> <name>}"
 # TASK-C7-34 (audit R-2, docs/strategy/p1-p2-completeness-audit-2026-12-12.md):
@@ -85,6 +88,81 @@ else
           *) return 1 ;;
         esac ;;
     esac
+  }
+  # Inline fallback copy of notify_send (scripts/lib/notify-policy.sh,
+  # TASK-C7-54) — keep in sync with the lib body.
+  notify_send() {
+    local _tmo="${CEREMONY_NOTIFY_TIMEOUT_S:-10}" _rc=0
+    case "$_tmo" in
+      ''|*[!0-9]*|???????*) _tmo=10 ;;
+    esac
+    case "$_tmo" in
+      *[!0]*) ;;
+      *) _tmo=10 ;;
+    esac
+    if ! command -v termux-notification >/dev/null 2>&1; then
+      echo "[ceremony-notify] WARN termux-notification not found — skipping notification (ceremony continues, TASK-C7-54)" >&2
+      return 0
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+      timeout "$_tmo" termux-notification "$@" >/dev/null 2>&1
+      _rc=$?
+      if [ "$_rc" != "0" ]; then
+        echo "[ceremony-notify] WARN termux-notification timed out or failed rc=${_rc} after ${_tmo}s — notification skipped, ceremony continues (TASK-C7-54)" >&2
+      fi
+      return 0
+    fi
+    echo "[ceremony-notify] WARN timeout(1) unavailable — bounded-poll fallback (${_tmo}s) for termux-notification (TASK-C7-54)" >&2
+    termux-notification "$@" >/dev/null 2>&1 &
+    local _bg=$!
+    coproc _ns_poll { while read -r _l; do :; done; } 2>/dev/null || _ns_poll_PID=""
+    case "${_ns_poll_PID:-}" in ''|*[!0-9]*) _ns_poll_PID="" ;; esac
+    case "${_ns_poll[0]:-}" in ''|*[!0-9]*) _ns_poll_PID="" ;; esac
+    if [ -z "${_ns_poll_PID:-}" ]; then
+      disown "$_bg" 2>/dev/null || true
+      return 0
+    fi
+    local _fd="" _steps=0 _max_steps=$((_tmo * 4)) _done="" _timed_out="" _line="" _rest="" _st=""
+    exec {_fd}<&${_ns_poll[0]}
+    while [ "$_steps" -lt "$_max_steps" ]; do
+      if [ ! -d "/proc/$_bg" ]; then _done=1; break; fi
+      _line=""
+      read -r _line 2>/dev/null < "/proc/$_bg/stat" || _line=""
+      if [ -n "$_line" ]; then
+        _rest="${_line##*) }"
+        _st="${_rest%% *}"
+        [ "$_st" = "Z" ] && { _done=1; break; }
+      fi
+      read -t 0.25 -u "$_fd" _line 2>/dev/null || true
+      _steps=$((_steps + 1))
+    done
+    if [ "${_done:-}" != "1" ]; then
+      _timed_out=1
+      kill "$_bg" 2>/dev/null || true
+      _steps=0
+      while [ "$_steps" -lt 4 ]; do
+        [ ! -d "/proc/$_bg" ] && { _done=1; break; }
+        _line=""
+        read -r _line 2>/dev/null < "/proc/$_bg/stat" || _line=""
+        if [ -n "$_line" ]; then
+          _rest="${_line##*) }"
+          _st="${_rest%% *}"
+          [ "$_st" = "Z" ] && { _done=1; break; }
+        fi
+        read -t 0.25 -u "$_fd" _line 2>/dev/null || true
+        _steps=$((_steps + 1))
+      done
+      [ "${_done:-}" = "1" ] || kill -9 "$_bg" 2>/dev/null || true
+      echo "[ceremony-notify] WARN termux-notification timed out after ${_tmo}s (bounded-poll fallback) — notification skipped, ceremony continues (TASK-C7-54)" >&2
+    fi
+    wait "$_bg" 2>/dev/null; _rc=$?
+    if [ -z "${_timed_out:-}" ] && [ "$_rc" != "0" ]; then
+      echo "[ceremony-notify] WARN termux-notification failed rc=${_rc} (bounded-poll fallback) — notification skipped, ceremony continues (TASK-C7-54)" >&2
+    fi
+    exec {_fd}<&-
+    kill "$_ns_poll_PID" 2>/dev/null || true
+    wait "$_ns_poll_PID" 2>/dev/null || true
+    return 0
   }
 fi
 unset _cn_src _cn_dir _cn_try
@@ -199,9 +277,10 @@ if [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
     } >&2
     echo "[ceremony-run] FATAL: opencode binary not found — aborting ceremony (searched: ${OPENCODE_SEARCHED:-<none>})" >&2
     # TASK-C7-53: ABORTED notifies in every mode (incl. off) per policy.
-    if ceremony_notify_decide aborted "$NAME" "" "" && command -v termux-notification >/dev/null 2>&1; then
-      termux-notification --title "CEREMONY ABORTED: opencode binary missing" \
-        --content "Searched: ${OPENCODE_SEARCHED:-<none>} — set OPENCODE_BIN" 2>/dev/null || true
+    # TASK-C7-54: bounded notify_send (missing binary => warn-only no-op).
+    if ceremony_notify_decide aborted "$NAME" "" ""; then
+      notify_send --title "CEREMONY ABORTED: opencode binary missing" \
+        --content "Searched: ${OPENCODE_SEARCHED:-<none>} — set OPENCODE_BIN"
     fi
     exit 2
   fi
@@ -409,8 +488,9 @@ if [ "${OPENCODE_DRY_RUN:-0}" != "1" ]; then
         echo "**Agent launch core binary missing at $BIN_REAL. Ceremony ABORTED — this session has NO agent replies. Repair run: node postinstall.mjs in $PKG_DIR.**"
       } >> "${LOG:-$PROJECT/docs/meetings/undefined_ceremony.md}" 2>/dev/null || true
       # TASK-C7-53: ABORTED notifies in every mode (incl. off) per policy.
+      # TASK-C7-54: executed via bounded notify_send.
       if ceremony_notify_decide aborted "$CEREM" "" ""; then
-        termux-notification --title "CEREMONY ABORTED: opencode binary missing" --content "$BIN_REAL missing — fix with: node $PKG_DIR/postinstall.mjs" 2>/dev/null || true
+        notify_send --title "CEREMONY ABORTED: opencode binary missing" --content "$BIN_REAL missing — fix with: node $PKG_DIR/postinstall.mjs"
       fi
       echo "[ceremony-run] FATAL: binary missing — aborting ceremony"
       exit 2
