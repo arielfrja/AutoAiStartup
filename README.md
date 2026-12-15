@@ -149,6 +149,8 @@ Schedule the 24/7 ceremonies (Termux/Android):
 bash "$(plugin root)/scripts/schedule-ceremonies.sh" "$PWD"
 ```
 
+Jobs phase-register at distinct minutes (micro_sync :07, sprint_cycle :37, exec_review :52 — the script waits for each target minute before registering, chunked ≤60s sleeps; a re-arm can take up to ~1h). Hand-kept job 3004 (`update_check`) is manually registered at :22 — see the header of `scripts/schedule-ceremonies.sh` for the exact command.
+
 ## Repository layout
 
 ```

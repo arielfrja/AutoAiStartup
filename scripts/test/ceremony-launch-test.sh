@@ -130,6 +130,21 @@
 #     (ceremony-run integration, exit 2 + exactly 1 call); invalid value
 #     -> findings + WARN once/process; absent receipt micro = silent;
 #     direct decide-matrix + receipt/marker helper unit checks.
+#  25 job phase de-alignment + flock-skip logging (TASK-C7-48, council §8):
+#     schedule-ceremonies.sh waits (chunked <=60s sleeps) until each job's
+#     target minute before registering — micro :07 / sprint :37 / exec :52,
+#     hand-registered update 3004 at :22, every pair >=15m apart (circular).
+#     (a) pure phase_wait_seconds() extracted from the script: exact waits
+#         from :26, ±5s target-window semantics, min pairwise gap >=15;
+#     (b) integration with stub scheduler + stub sleep + fake-now file
+#         (SCHEDULE_CEREMONIES_NOW_FILE): registrations land exactly on
+#         :37/:52/:07 in next-target order, every sleep chunk <=60s, virtual
+#         clock advances by the computed waits, phase-plan lines printed;
+#     (c) --dry-run prints the plan with ZERO scheduler calls / sleeps;
+#     (d) ceremony-run.sh flock loss appends `SKIP <ceremony> holder=<pid>
+#         at <ts>` to .agile_system/ceremony_flock_skips.log (counter = wc -l,
+#         increments per skip, holder=unknown without a live pid file),
+#         exits 0, fires NO notification and NO agent invocation.
 # Run: bash scripts/test/ceremony-launch-test.sh ; exits 0 iff all checks pass.
 set -uo pipefail
 
@@ -279,7 +294,7 @@ sed -i "s|@CAP@|$SCHEDCAP|g" "$SCHEDBIN/termux-job-scheduler"
 printf '#!/bin/sh\nexit 0\n' > "$SCHEDBIN/termux-notification"
 chmod +x "$SCHEDBIN/termux-job-scheduler" "$SCHEDBIN/termux-notification"
 : > "$SCHEDCAP"
-OUT="$(env PATH="$SCHEDBIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" "$SCHEDPROJ" 2>&1)"; RC=$?
+OUT="$(env SCHEDULE_CEREMONIES_NO_WAIT=1 PATH="$SCHEDBIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" "$SCHEDPROJ" 2>&1)"; RC=$?
 [ "$RC" = "0" ]; check "schedule-exit-0" $?
 for wname in micro_sync sprint_cycle exec_review; do
   WFILE="$SCHEDPROJ/.agile_system/ceremonies/$wname.sh"
@@ -839,7 +854,7 @@ RELPROJ_ABS="$(cd "$TESTROOT" && mkdir -p "$RELPROJ" && cd "$RELPROJ" && pwd)"
 # either the harness cwd or the project root) with the bare relative root
 # "relproject". The unquoted wrapper heredoc expands $PROJECT at generation
 # time, so an unabsolutized root would bake "relproject" verbatim.
-OUT="$(cd "$TESTROOT" && env PATH="$SCHEDBIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" relproject 2>&1)"; RC=$?
+OUT="$(cd "$TESTROOT" && env SCHEDULE_CEREMONIES_NO_WAIT=1 PATH="$SCHEDBIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" relproject 2>&1)"; RC=$?
 [ "$RC" = "0" ]; check "c7-43-schedule-relative-root-exit-0" $?
 for wname in micro_sync sprint_cycle exec_review; do
   WFILE="$RELPROJ/.agile_system/ceremonies/$wname.sh"
@@ -2001,6 +2016,178 @@ printf 'x\nBUDGET_EXHAUSTED here\nGATE4_HALTED later\n' > "$TESTROOT/marker-fixt
 check "c7-53-lib-marker-helper-first-in-file" $?
 ( . "$NOTIFY_LIB_PATH"; [ -z "$(ceremony_notify_log_marker "$TESTROOT/no-such.log")" ] )
 check "c7-53-lib-marker-absent-empty" $?
+
+# --------------------------------------------------------------------- 25 --
+echo "--- [25] job phase de-alignment + flock-skip logging (TASK-C7-48) ---"
+"$BASH_BIN" -n "$SCHED_SRC"; check "c7-48-schedule-bash-n" $?
+"$BASH_BIN" -n "$RUN_SRC"; check "c7-48-ceremony-run-bash-n" $?
+grep -qF 'JOB_TARGETS=(7 37 52)' "$SCHED_SRC"
+check "c7-48-job-targets-7-37-52-in-script" $?
+grep -qF -- '--job-id 3004' "$SCHED_SRC"; check "c7-48-manual-3004-command-documented" $?
+grep -qF 'target_minute=22' "$SCHED_SRC"; check "c7-48-update-phase-22-documented" $?
+grep -qF 'ceremony_flock_skips.log' "$RUN_SRC"; check "c7-48-flock-skip-log-default-path" $?
+grep -qF 'CEREMONY_FLOCK_SKIP_LOG' "$RUN_SRC"; check "c7-48-flock-skip-log-env-override" $?
+
+echo "--- [25a] phase_wait_seconds pure function (extracted from script) ---"
+PW_FILE="$TESTROOT/phase_wait.sh"
+awk '/^phase_wait_seconds\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$SCHED_SRC" > "$PW_FILE"
+[ -s "$PW_FILE" ]; check "c7-48-phase-function-extractable" $?
+grep -q '^phase_wait_seconds()' "$PW_FILE"; check "c7-48-phase-function-extracted" $?
+PW_BASE="$(date -u -d '2026-01-01 00:00:00' +%s 2>/dev/null)"
+[ -n "$PW_BASE" ]; check "c7-48-pure-function-base-epoch" $?
+pw_wait() { # minute second target -> wait seconds via extracted pure function
+  ( . "$PW_FILE"; phase_wait_seconds $((PW_BASE + $1 * 60 + $2)) "$3" )
+}
+[ "$(pw_wait 26 0 37)" = "660" ]; check "c7-48-wait-26to37-660" $?
+[ "$(pw_wait 26 10 7)" = "2450" ]; check "c7-48-wait-26to07-next-hour-2450" $?
+[ "$(pw_wait 26 10 52)" = "1550" ]; check "c7-48-wait-26to52-1550" $?
+[ "$(pw_wait 26 10 22)" = "3350" ]; check "c7-48-wait-26to22-3350" $?
+[ "$(pw_wait 7 0 7)" = "0" ]; check "c7-48-wait-at-target-0" $?
+[ "$(pw_wait 7 3 7)" = "0" ]; check "c7-48-wait-within-plus5s-after-0" $?
+[ "$(pw_wait 6 57 7)" = "0" ]; check "c7-48-wait-within-5s-before-0" $?
+[ "$(pw_wait 6 54 7)" = "6" ]; check "c7-48-wait-just-outside-before-6" $?
+[ "$(pw_wait 7 6 7)" = "3594" ]; check "c7-48-wait-just-outside-after-3594" $?
+[ "$(pw_wait 52 59 52)" = "3541" ]; check "c7-48-wait-late-in-target-minute-next-hour" $?
+_pw_min_gap=60
+for _a in 7 22 37 52; do
+  for _b in 7 22 37 52; do
+    [ "$_a" = "$_b" ] && continue
+    _d=$(( (_b - _a + 60) % 60 )); if [ "$_d" -gt 30 ]; then _d=$((60 - _d)); fi
+    if [ "$_d" -lt "$_pw_min_gap" ]; then _pw_min_gap="$_d"; fi
+  done
+done
+[ "$_pw_min_gap" -ge 15 ]; check "c7-48-phases-7-22-37-52-min-gap-ge-15m" $?
+[ "$_pw_min_gap" = "15" ]; check "c7-48-phases-min-gap-exactly-15m" $?
+python3 -c "import json; d=json.load(open('$REPO_ROOT/templates/schedule.json')); c=d['cadence']; assert c['micro_sync']['phase_minute']==7 and c['sprint_cycle']['phase_minute']==37 and c['executive_board_review']['phase_minute']==52 and c['update_check']['phase_minute']==22" 2>/dev/null
+check "c7-48-schedule-json-phase-minutes-7-37-52-22" $?
+
+echo "--- [25b] phased registration: stub scheduler + stub sleep + fake now ---"
+S25BIN="$TESTROOT/s25bin"; S25PROJ="$TESTROOT/s25project"
+S25NOW="$TESTROOT/s25-now.txt"; S25SCHED="$TESTROOT/s25-sched.txt"; S25SLEEP="$TESTROOT/s25-sleep.txt"
+mkdir -p "$S25BIN" "$S25PROJ"
+cat > "$S25BIN/sleep" <<'STUB_EOF'
+#!/bin/sh
+printf '%s\n' "$1" >> "@SLEEPCAP@"
+exit 0
+STUB_EOF
+cat > "$S25BIN/termux-job-scheduler" <<'STUB_EOF'
+#!/bin/sh
+_now="?"
+if [ -n "${SCHEDULE_CEREMONIES_NOW_FILE:-}" ] && [ -f "$SCHEDULE_CEREMONIES_NOW_FILE" ]; then
+  _now=$(cat "$SCHEDULE_CEREMONIES_NOW_FILE")
+fi
+printf 'now=%s %s\n' "$_now" "$*" >> "@SCHEDCAP@"
+exit 0
+STUB_EOF
+printf '#!/bin/sh\nexit 0\n' > "$S25BIN/termux-notification"
+sed -i "s|@SLEEPCAP@|$S25SLEEP|g" "$S25BIN/sleep"
+sed -i "s|@SCHEDCAP@|$S25SCHED|g" "$S25BIN/termux-job-scheduler"
+chmod +x "$S25BIN/sleep" "$S25BIN/termux-job-scheduler" "$S25BIN/termux-notification"
+: > "$S25SLEEP"; : > "$S25SCHED"
+S25_START=$((PW_BASE + 26 * 60 + 10))
+printf '%s\n' "$S25_START" > "$S25NOW"
+OUT="$(env SCHEDULE_CEREMONIES_NOW_FILE="$S25NOW" PATH="$S25BIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" "$S25PROJ" 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-48-phased-schedule-exit-0" $?
+printf '%s' "$OUT" | grep -q 'phase plan: micro_sync job=3001 period_ms=3600000 target_minute=07'
+check "c7-48-plan-line-micro-07" $?
+printf '%s' "$OUT" | grep -q 'phase plan: sprint_cycle job=3002 period_ms=28800000 target_minute=37'
+check "c7-48-plan-line-sprint-37" $?
+printf '%s' "$OUT" | grep -q 'phase plan: exec_review job=3003 period_ms=86400000 target_minute=52'
+check "c7-48-plan-line-exec-52" $?
+printf '%s' "$OUT" | grep -q 'target_minute=22 (hand-registered'
+check "c7-48-plan-line-update-22-hand-registered" $?
+[ "$(grep -o -- '--job-id [0-9]*' "$S25SCHED" | sed -n '1p')" = "--job-id 3002" ]
+check "c7-48-register-order-1st-sprint-3002" $?
+[ "$(grep -o -- '--job-id [0-9]*' "$S25SCHED" | sed -n '2p')" = "--job-id 3003" ]
+check "c7-48-register-order-2nd-exec-3003" $?
+[ "$(grep -o -- '--job-id [0-9]*' "$S25SCHED" | sed -n '3p')" = "--job-id 3001" ]
+check "c7-48-register-order-3rd-micro-3001" $?
+s25_reg_minute() { # jobid -> minute-of-hour at its stub-scheduler registration
+  local _line _now
+  _line="$(grep -- "--job-id $1" "$S25SCHED" | head -n 1)"
+  _now="${_line#now=}"; _now="${_now%% *}"
+  printf '%s' $(( (_now / 60) % 60 ))
+}
+[ "$(s25_reg_minute 3001)" = "7" ]; check "c7-48-micro-registered-at-minute-07" $?
+[ "$(s25_reg_minute 3002)" = "37" ]; check "c7-48-sprint-registered-at-minute-37" $?
+[ "$(s25_reg_minute 3003)" = "52" ]; check "c7-48-exec-registered-at-minute-52" $?
+awk '$1 > 60 { bad=1 } END { exit bad }' "$S25SLEEP"; check "c7-48-every-sleep-chunk-le-60s" $?
+[ -s "$S25SLEEP" ]; check "c7-48-waits-were-slept" $?
+[ $(( $(cat "$S25NOW") - S25_START )) = "2450" ]
+check "c7-48-virtual-clock-advanced-2450s-to-last-target" $?
+grep -q -- '--persisted true' "$S25SCHED"; check "c7-48-phased-registration-keeps-persisted" $?
+grep -q -- '--period-ms 3600000' "$S25SCHED"; check "c7-48-phased-registration-keeps-micro-period" $?
+grep -q -- '--period-ms 28800000' "$S25SCHED"; check "c7-48-phased-registration-keeps-sprint-period" $?
+grep -q -- '--period-ms 86400000' "$S25SCHED"; check "c7-48-phased-registration-keeps-exec-period" $?
+for wname in micro_sync sprint_cycle exec_review; do
+  WFILE="$S25PROJ/.agile_system/ceremonies/$wname.sh"
+  [ -f "$WFILE" ] && grep -q 'timeout 2400' "$WFILE"
+  check "c7-48-phased-wrapper-$wname-generated-timeout-2400" $?
+done
+
+echo "--- [25c] --dry-run: plan only, no scheduler calls, no sleeps ---"
+printf '%s\n' "$S25_START" > "$S25NOW"; : > "$S25SCHED"; : > "$S25SLEEP"
+OUT="$(env SCHEDULE_CEREMONIES_NOW_FILE="$S25NOW" PATH="$S25BIN:$ORIG_PATH" "$BASH_BIN" "$SCHED_SRC" "$S25PROJ" --dry-run 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-48-dry-run-exit-0" $?
+[ ! -s "$S25SCHED" ]; check "c7-48-dry-run-no-scheduler-calls" $?
+[ ! -s "$S25SLEEP" ]; check "c7-48-dry-run-no-sleeps" $?
+printf '%s' "$OUT" | grep -q 'target_minute=07'; check "c7-48-dry-run-plan-07" $?
+printf '%s' "$OUT" | grep -q 'target_minute=37'; check "c7-48-dry-run-plan-37" $?
+printf '%s' "$OUT" | grep -q 'target_minute=52'; check "c7-48-dry-run-plan-52" $?
+
+echo "--- [25d] flock-skip append-only log: counter, holder pid, silence ---"
+make_project
+S25NBIN="$TESTROOT/s25nbin"; S25NOTIFY="$TESTROOT/s25-notify.txt"
+S25LOCKF="$PROJ/.agile_system/ceremony-run.lock"
+S25SKIPLOG="$PROJ/.agile_system/ceremony_flock_skips.log"
+mkdir -p "$S25NBIN"
+cat > "$S25NBIN/termux-notification" <<'STUB_EOF'
+#!/bin/sh
+echo "$*" >> "@CAP@"
+exit 0
+STUB_EOF
+sed -i "s|@CAP@|$S25NOTIFY|g" "$S25NBIN/termux-notification"
+chmod +x "$S25NBIN/termux-notification"
+: > "$S25NOTIFY"; : > "$PATH_CAPTURE"
+s25_skip_lines() { wc -l < "$S25SKIPLOG" 2>/dev/null | tr -d ' '; }
+( flock -x 9; exec sleep 30 ) 9>"$S25LOCKF" &
+S25HOLDER=$!
+printf '%s\n' "$S25HOLDER" > "$PROJ/.agile_system/ceremony-run.pid"
+sleep 1
+OUT="$(timeout 30 env -u OPENCODE_BIN -u CEREMONY_FLOCK_SKIP_LOG PATH="$S25NBIN:$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" micro_sync 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-48-flock-skip-exit-0" $?
+printf '%s' "$OUT" | grep -q 'single-instance guard'
+check "c7-48-flock-skip-guard-message-kept" $?
+[ -f "$S25SKIPLOG" ]; check "c7-48-flock-skip-log-created" $?
+[ "$(s25_skip_lines)" = "1" ]; check "c7-48-flock-skip-counter-1" $?
+grep -Eq "^SKIP micro_sync holder=${S25HOLDER} at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" "$S25SKIPLOG"
+check "c7-48-flock-skip-line-format-with-holder-pid" $?
+[ ! -s "$PATH_CAPTURE" ]; check "c7-48-flock-skip-no-agent-invocations" $?
+[ ! -s "$S25NOTIFY" ]; check "c7-48-flock-skip-no-notification" $?
+board_closed; [ $? -ne 0 ]; check "c7-48-flock-skip-board-not-closed" $?
+OUT="$(timeout 30 env -u OPENCODE_BIN -u CEREMONY_FLOCK_SKIP_LOG PATH="$S25NBIN:$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" sprint_cycle 2>&1)"; RC=$?
+[ "$RC" = "0" ]; check "c7-48-flock-skip-2nd-exit-0" $?
+[ "$(s25_skip_lines)" = "2" ]; check "c7-48-flock-skip-counter-incremented-to-2" $?
+[ "$(grep -c '^SKIP ' "$S25SKIPLOG")" = "2" ]; check "c7-48-flock-skip-two-skip-lines" $?
+grep -q '^SKIP sprint_cycle ' "$S25SKIPLOG"; check "c7-48-flock-skip-second-line-names-sprint" $?
+kill $S25HOLDER 2>/dev/null; wait $S25HOLDER 2>/dev/null
+rm -f "$PROJ/.agile_system/ceremony-run.pid"
+( flock -x 9; exec sleep 30 ) 9>"$S25LOCKF" &
+S25HOLDER=$!
+sleep 1
+OUT="$(timeout 30 env -u OPENCODE_BIN -u CEREMONY_FLOCK_SKIP_LOG PATH="$S25NBIN:$PATH_STUB_BIN:$CHILD_SYSTEM_PATH" \
+  HOME="$FIXHOME" PREFIX="$FIXPREFIX" \
+  "$BASH_BIN" "$RUN_SRC" "$PROJ" exec_review 2>&1)"; RC=$?
+kill $S25HOLDER 2>/dev/null; wait $S25HOLDER 2>/dev/null
+[ "$RC" = "0" ]; check "c7-48-flock-skip-3rd-exit-0" $?
+[ "$(s25_skip_lines)" = "3" ]; check "c7-48-flock-skip-counter-incremented-to-3" $?
+grep -q '^SKIP exec_review holder=unknown at ' "$S25SKIPLOG"
+check "c7-48-flock-skip-holder-unknown-without-pid-file" $?
+[ ! -s "$S25NOTIFY" ]; check "c7-48-flock-skips-never-notify" $?
 
 echo "=== ceremony-launch-test DONE pass=$PASS fail=$FAIL ==="
 [ "$FAIL" = "0" ]
